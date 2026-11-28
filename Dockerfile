@@ -7,6 +7,7 @@ RUN --mount=type=cache,target=/root/.m2 mvn --batch-mode --no-transfer-progress 
 
 FROM eclipse-temurin:21-jre-noble
 WORKDIR /app
+RUN mkdir /app/listing-images && chown 10001:10001 /app/listing-images
 COPY --from=build --chown=10001:10001 --chmod=0444 /workspace/target/s7hab-backend.jar /app/app.jar
 USER 10001:10001
 EXPOSE 8080

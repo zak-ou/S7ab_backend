@@ -7,6 +7,11 @@ public final class ApiPaths {
     public static final String MY_PROFILE = V1 + "/users/me/profile";
     public static final String MY_PREFERENCES = V1 + "/users/me/preferences";
     public static final String PUBLIC_PROFILE = V1 + "/users/{id:[0-9a-fA-F-]{36}}/profile";
+    public static final String LISTINGS = V1 + "/listings";
+    public static final String LISTING = LISTINGS + "/{id}";
+    public static final String LISTING_IMAGES = LISTING + "/images";
+    public static final String LISTING_IMAGE = LISTING_IMAGES + "/{imageId}";
+    public static final String MY_LISTINGS = V1 + "/users/me/listings";
     public static final String HEALTH = V1 + "/health";
 
     private ApiPaths() {

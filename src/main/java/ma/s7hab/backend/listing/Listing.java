@@ -90,6 +90,14 @@ public class Listing {
                    BigDecimal monthlyBudget, GenderPreference genderPreference, String lifestylePreferences,
                    boolean petsAllowed, LocalDate availableFrom) {
         this.owner = owner;
+        this.status = Status.DRAFT;
+        update(title, description, type, city, neighborhood, monthlyBudget, genderPreference, lifestylePreferences,
+                petsAllowed, availableFrom);
+    }
+
+    void update(String title, String description, Type type, String city, String neighborhood,
+                BigDecimal monthlyBudget, GenderPreference genderPreference, String lifestylePreferences,
+                boolean petsAllowed, LocalDate availableFrom) {
         this.title = title;
         this.description = description;
         this.type = type;
@@ -100,7 +108,18 @@ public class Listing {
         this.lifestylePreferences = lifestylePreferences;
         this.petsAllowed = petsAllowed;
         this.availableFrom = availableFrom;
-        this.status = Status.DRAFT;
+    }
+
+    boolean changeStatus(Status next) {
+        boolean allowed = status == next || switch (status) {
+            case DRAFT, PAUSED -> next == Status.ACTIVE || next == Status.CLOSED;
+            case ACTIVE -> next == Status.PAUSED || next == Status.CLOSED;
+            case CLOSED -> false;
+        };
+        if (allowed) {
+            status = next;
+        }
+        return allowed;
     }
 
     public UUID getId() {
@@ -172,6 +191,6 @@ public class Listing {
     }
 
     public enum Status {
-        DRAFT, PUBLISHED, ARCHIVED
+        DRAFT, ACTIVE, PAUSED, CLOSED
     }
 }
