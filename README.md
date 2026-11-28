@@ -18,7 +18,7 @@ The backend is a modular monolith with one deployable application. All modules l
 | `payment`, `review` | Payments and reviews |
 | `common` | Shared API paths, health, security configuration, and error handling |
 
-Business packages currently declare their namespaces. Place versioned SQL migrations in `src/main/resources/db/migration`. Flyway applies them at startup and Hibernate validates the schema. The first migration records the baseline before any domain tables are introduced.
+The user, listing, and verification modules contain the initial JPA entities. Flyway applies versioned SQL migrations from `src/main/resources/db/migration` at startup and Hibernate validates the schema. See [the database design](docs/database-design.md) for relationships, constraints, indexes, and migration history.
 
 Security is stateless. Health routes and the reserved OpenAPI and Swagger UI paths allow anonymous GET and HEAD requests. CORS accepts the configured Next.js origins for `/api/v1/**`. Other routes require authentication and return HTTP 401 to anonymous clients. JWT and generated documentation will be wired in when their respective features are implemented.
 
