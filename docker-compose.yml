@@ -1,4 +1,17 @@
 services:
+  frontend:
+    build:
+      context: ../s7hab-frontend
+    environment:
+      API_SERVER_URL: http://backend:8080/api/v1
+      S7HAB_LOCAL_HTTP: "1"
+    ports:
+      - "127.0.0.1:${FRONTEND_PORT:-3001}:3000"
+    depends_on:
+      - backend
+    networks:
+      - s7hab
+
   backend:
     build:
       context: .
