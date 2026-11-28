@@ -1,0 +1,105 @@
+# S7hab.ma Backend
+
+S7hab.ma helps students, interns, and young professionals in Morocco find roommates and shared accommodation. The backend serves a separate Next.js frontend through a versioned REST API under `/api/v1`.
+
+## Stack
+
+Java 21, Maven, and Spring Boot 4.2.0 with Spring Web MVC, Spring Data JPA, Spring Security, Bean Validation, Actuator, PostgreSQL, and Flyway. Tests use Spring Boot Test, JUnit Jupiter 5, and Spring Security Test. Mockito is available through the Spring Boot test starter.
+
+## Architecture
+
+The backend is a modular monolith with one deployable application. All modules live under `ma.s7hab.backend`.
+
+| Package | Responsibility |
+| --- | --- |
+| `auth`, `user` | Authentication, accounts, and profiles |
+| `listing`, `search`, `matching` | Shared accommodation listings, discovery, and roommate matching |
+| `verification`, `messaging` | User and listing verification, and conversations |
+| `payment`, `review` | Payments and reviews |
+| `common` | Shared API paths, health, security configuration, and error handling |
+
+Business packages currently declare their namespaces. Place versioned SQL migrations in `src/main/resources/db/migration`. Flyway applies them at startup and Hibernate validates the schema. The first migration records the baseline before any domain tables are introduced.
+
+Security is stateless. Health routes and the reserved OpenAPI and Swagger UI paths allow anonymous GET and HEAD requests. CORS accepts the configured Next.js origins for `/api/v1/**`. Other routes require authentication and return HTTP 401 to anonymous clients. JWT and generated documentation will be wired in when their respective features are implemented.
+
+## Run locally with Maven
+
+Install a JDK 21, Maven 3.9+, and a running PostgreSQL instance. Create an empty database and a role with permission to create objects in its application schema. Use that database name, role, and password in the following commands.
+
+PowerShell
+
+```powershell
+$env:SPRING_PROFILES_ACTIVE = 'dev'
+$env:DB_NAME = 'your_database_name'
+$env:DB_USER = 'your_database_user'
+$env:DB_PASSWORD = 'replace_with_your_database_password'
+mvn spring-boot:run
+```
+
+Bash
+
+```bash
+export SPRING_PROFILES_ACTIVE=dev
+export DB_NAME=your_database_name
+export DB_USER=your_database_user
+export DB_PASSWORD='replace_with_your_database_password'
+mvn spring-boot:run
+```
+
+Set `DB_HOST` and `DB_PORT` if your database uses a different address. The API listens on port 8080 by default.
+
+## Run with Docker Compose
+
+Install Docker with Compose and start the Docker engine. From the project directory, copy `.env.example` to `.env` using `Copy-Item .env.example .env` in PowerShell or `cp .env.example .env` in a Unix shell. Replace the database placeholders in `.env`, then run the following commands.
+
+```sh
+docker compose config --quiet
+docker compose up --build -d
+docker compose logs -f backend
+```
+
+The backend starts after PostgreSQL passes its health check. The backend is published on the local loopback interface, and PostgreSQL is reachable over the dedicated Compose network. Set `SERVER_PORT` in `.env` to change the host port. Run `docker compose down` to stop both services. The named PostgreSQL volume persists between runs. The PostgreSQL image uses the database variables to initialize a fresh volume, so changing them after initial startup also requires updating the database credentials separately.
+
+## Environment variables
+
+| Variable | Purpose | Default |
+| --- | --- | --- |
+| `SPRING_PROFILES_ACTIVE` | Use `dev` for local SQL logging or `prod` for deployment | Unset for direct runs, `dev` in Compose |
+| `SERVER_PORT` | HTTP port for direct runs, host port for Compose | `8080` |
+| `DB_HOST` | PostgreSQL hostname | `localhost`, configured as `db` in Compose |
+| `DB_PORT` | PostgreSQL port | `5432` |
+| `DB_NAME` | Database name used to construct the JDBC URL | Required unless `DB_URL` is set for a direct run |
+| `DB_URL` | Full JDBC URL for direct or standalone container runs | Constructed from `DB_HOST`, `DB_PORT`, and `DB_NAME` |
+| `DB_USER` | Database role | Required |
+| `DB_PASSWORD` | Database password | Required |
+| `DB_POOL_MAX_SIZE` | Maximum HikariCP connections | `10` |
+| `CORS_ALLOWED_ORIGINS` | Comma-separated frontend origins including the scheme and port where applicable | `http://localhost:3000` in development and Compose, empty for direct runs using `prod` or the default profile |
+
+Compose reads `.env` for interpolation. For a direct Maven or JAR run, supply variables through the shell or your process manager. For deployment, run the image with the `prod` profile, inject credentials through your deployment environment, and configure the public frontend origins.
+
+## API endpoints
+
+| Method and path | Purpose |
+| --- | --- |
+| `GET /api/v1/health` | Confirms the HTTP API is responding |
+| `GET /actuator/health` | Reports aggregate application health |
+| `GET /actuator/health/liveness` | Reports process liveness |
+| `GET /actuator/health/readiness` | Reports readiness, including database connectivity |
+
+```sh
+curl -fsS http://localhost:8080/api/v1/health
+curl -fsS http://localhost:8080/actuator/health/readiness
+```
+
+Use `curl.exe` on Windows if `curl` resolves to a PowerShell alias. The API health response is `{"status":"UP","service":"s7hab-backend"}`. API validation and security errors include `status`, `error`, `message`, `path`, and `violations`. When a request body fails field validation, each violation identifies the field and its validation message.
+
+## Test and package
+
+```sh
+mvn test
+mvn clean verify
+```
+
+The JUnit 5 suite starts the application programmatically with Spring Boot Test and an isolated in-memory database and exercises health, request validation, security, and CORS. It runs without Docker or PostgreSQL credentials. Run the Compose stack and check the readiness endpoint to verify the connection to PostgreSQL.
+
+The executable JAR is `target/s7hab-backend.jar`. With the same environment variables used for Maven, run it with `java -jar target/s7hab-backend.jar`.
