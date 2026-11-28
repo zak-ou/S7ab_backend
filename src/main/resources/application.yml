@@ -15,7 +15,7 @@ spring:
       ddl-auto: validate
   servlet:
     multipart:
-      max-file-size: "${LISTING_IMAGE_MAX_SIZE:5MB}"
+      max-file-size: "${LISTING_MULTIPART_MAX_SIZE:6MB}"
       max-request-size: "${LISTING_MULTIPART_MAX_SIZE:6MB}"
   flyway:
     enabled: true
@@ -41,6 +41,9 @@ management:
           include: readinessState,db
 
 app:
+  verification:
+    storage-root: "${VERIFICATION_DOCUMENT_STORAGE_ROOT:./var/verification-documents}"
+    document-max-size: "${VERIFICATION_DOCUMENT_MAX_SIZE:5MB}"
   matching:
     weights:
       budget: ${MATCHING_WEIGHT_BUDGET:40}

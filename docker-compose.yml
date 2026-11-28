@@ -20,6 +20,8 @@ services:
       MATCHING_WEIGHT_AVAILABILITY: "${MATCHING_WEIGHT_AVAILABILITY:-25}"
       MATCHING_WEIGHT_LIFESTYLE: "${MATCHING_WEIGHT_LIFESTYLE:-20}"
       MATCHING_WEIGHT_NEIGHBORHOOD: "${MATCHING_WEIGHT_NEIGHBORHOOD:-15}"
+      VERIFICATION_DOCUMENT_STORAGE_ROOT: /app/verification-documents
+      VERIFICATION_DOCUMENT_MAX_SIZE: "${VERIFICATION_DOCUMENT_MAX_SIZE:-5MB}"
       LISTING_IMAGE_STORAGE_ROOT: /app/listing-images
       LISTING_MAX_IMAGES: "${LISTING_MAX_IMAGES:-10}"
       LISTING_IMAGE_MAX_SIZE: "${LISTING_IMAGE_MAX_SIZE:-5MB}"
@@ -29,6 +31,7 @@ services:
       - "127.0.0.1:${SERVER_PORT:-8080}:8080"
     volumes:
       - listing_images:/app/listing-images
+      - verification_documents:/app/verification-documents
     depends_on:
       db:
         condition: service_healthy
@@ -54,6 +57,7 @@ services:
 volumes:
   postgres_data:
   listing_images:
+  verification_documents:
 
 networks:
   s7hab:

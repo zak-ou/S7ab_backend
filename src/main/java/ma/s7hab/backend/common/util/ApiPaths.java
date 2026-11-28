@@ -19,6 +19,9 @@ public final class ApiPaths {
     public static final String CONVERSATION = CONVERSATIONS + "/{id}";
     public static final String CONVERSATION_MESSAGES = CONVERSATION + "/messages";
     public static final String MESSAGE = V1 + "/messages/{id}";
+    public static final String VERIFICATIONS = V1 + "/verifications";
+    public static final String MY_VERIFICATIONS = VERIFICATIONS + "/me";
+    public static final String ADMIN_VERIFICATIONS = V1 + "/admin/verifications";
     public static final String HEALTH = V1 + "/health";
 
     private ApiPaths() {

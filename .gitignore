@@ -1,5 +1,6 @@
 /target/
 /var/listing-images/
+/var/verification-documents/
 .env
 .env.*
 !.env.example

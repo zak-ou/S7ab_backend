@@ -104,8 +104,13 @@ Compose reads `.env` for interpolation. For a direct Maven or JAR run, supply va
 | `GET, POST /api/v1/conversations/{id}/messages` | Reads history or sends a message |
 | `PATCH, DELETE /api/v1/messages/{id}` | Edits or logically deletes the caller's message |
 | `PATCH /api/v1/conversations/{id}/read` | Advances the caller's read watermark |
+| `POST /api/v1/verifications/documents` | Submits a private verification document |
+| `GET /api/v1/verifications/me` · `GET /api/v1/verifications/me/{id}` | Reads the caller's verification history |
+| `GET /api/v1/admin/verifications` | Lists requests for administrator review |
+| `GET /api/v1/admin/verifications/{id}/document` | Downloads a document as an administrator |
+| `PATCH /api/v1/admin/verifications/{id}/approve` · `PATCH /api/v1/admin/verifications/{id}/reject` | Records a final review decision |
 
-See the [user profile guide](docs/user-profile.md) for request examples, validation, and privacy rules. The [listing management guide](docs/listing-management.md) covers the listing and image routes and storage. The [search and matching guide](docs/search-and-matching.md) explains advanced filters, recommendation scores, and weights. The [messaging guide](docs/messaging.md) covers conversation access, unread messages, and REST examples.
+See the [user profile guide](docs/user-profile.md) for request examples, validation, and privacy rules. The [listing management guide](docs/listing-management.md) covers the listing and image routes and storage. The [search and matching guide](docs/search-and-matching.md) explains advanced filters, recommendation scores, and weights. The [messaging guide](docs/messaging.md) covers conversation access, unread messages, and REST examples. The [profile verification guide](docs/profile-verification.md) explains private storage, upload limits and the administrator workflow.
 
 ```sh
 curl -fsS http://localhost:8080/api/v1/health

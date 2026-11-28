@@ -104,6 +104,9 @@ class S7habBackendApplicationTests {
     @TempDir
     static Path listingStorage;
 
+    @TempDir
+    static Path verificationStorage;
+
     private static ConfigurableApplicationContext context;
     private static MockMvc mvc;
 
@@ -121,6 +124,8 @@ class S7habBackendApplicationTests {
                         "app.listings.storage-root=" + listingStorage,
                         "app.listings.max-images=2",
                         "app.listings.image-max-size=1KB",
+                        "app.verification.storage-root=" + verificationStorage,
+                        "app.verification.document-max-size=1KB",
                         "app.cors.allowed-origins=http://localhost:3000"
                 ).applyTo(application))
                 .run();
@@ -223,7 +228,7 @@ class S7habBackendApplicationTests {
                 .filter(migration -> migration.getState() == MigrationState.SUCCESS)
                 .map(migration -> migration.getVersion().getVersion())
                 .collect(Collectors.toSet());
-        assertTrue(appliedVersions.containsAll(Set.of("1", "2", "3", "4", "5", "6", "7", "8")));
+        assertTrue(appliedVersions.containsAll(Set.of("1", "2", "3", "4", "5", "6", "7", "8", "9")));
     }
 
     @Test
@@ -244,7 +249,8 @@ class S7habBackendApplicationTests {
             entityManager.persist(listing);
             ListingImage image = new ListingImage(listing, "listings/room.webp", 0);
             entityManager.persist(image);
-            VerificationDocument document = new VerificationDocument(user, "STUDENT_CARD", "private/card.webp");
+            VerificationDocument document = new VerificationDocument(user, VerificationDocument.DocumentType.STUDENT_CARD,
+                    UUID.randomUUID() + ".png", "image/png");
             entityManager.persist(document);
             entityManager.flush();
             entityManager.clear();
@@ -1327,6 +1333,169 @@ class S7habBackendApplicationTests {
 
     private static String messagePayload(String content) {
         return context.getBean(JsonMapper.class).createObjectNode().put("content", content).toString();
+    }
+
+    @Test
+    void verificationSubmissionExposesOnlyOwnerMetadataAndKeepsFilePrivate() throws Exception {
+        TestIdentity owner = testIdentity();
+        TestIdentity stranger = testIdentity();
+        UUID id = submitVerification(owner, "STUDENT_CARD");
+        mvc.perform(get("/api/v1/verifications/me").header(HttpHeaders.AUTHORIZATION, owner.bearer()))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.totalElements").value(1))
+                .andExpect(jsonPath("$.items[0].status").value("PENDING"));
+        mvc.perform(get("/api/v1/verifications/me/{id}", id).header(HttpHeaders.AUTHORIZATION, owner.bearer()))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.documentType").value("STUDENT_CARD"))
+                .andExpect(jsonPath("$.submittedAt").isNotEmpty())
+                .andExpect(jsonPath("$.storageKey").doesNotExist())
+                .andExpect(jsonPath("$.url").doesNotExist());
+        mvc.perform(get("/api/v1/verifications/me/{id}", id).header(HttpHeaders.AUTHORIZATION, stranger.bearer()))
+                .andExpect(status().isNotFound());
+        mvc.perform(get("/api/v1/verifications/me")).andExpect(status().isUnauthorized());
+        mvc.perform(get("/api/v1/admin/verifications/{id}/document", id)).andExpect(status().isUnauthorized());
+        mvc.perform(get("/api/v1/admin/verifications/{id}/document", id)
+                        .header(HttpHeaders.AUTHORIZATION, owner.bearer())).andExpect(status().isForbidden());
+        String key = context.getBean(JdbcTemplate.class).queryForObject(
+                "SELECT storage_key FROM verification_documents WHERE id = ?", String.class, id);
+        assertTrue(key.matches("[0-9a-f-]{36}\\.png"));
+        assertTrue(Files.isRegularFile(verificationStorage.resolve(key)));
+        assertFalse(Files.exists(listingStorage.resolve(key)));
+    }
+
+    @Test
+    void verificationRejectsSpoofedTypesExtensionsAndOversizedDocuments() throws Exception {
+        TestIdentity owner = testIdentity();
+        byte[] png = smallPng();
+        for (var invalid : List.of(
+                new MockMultipartFile("file", "scan.pdf", "application/pdf", png),
+                new MockMultipartFile("file", "scan.jpg", "image/jpeg", png),
+                new MockMultipartFile("file", "scan.png", "image/jpeg", png),
+                new MockMultipartFile("file", "scan.png", "image/png", new byte[] {1, 2, 3}))) {
+            mvc.perform(verificationUpload(owner, "STUDENT_CARD", invalid)).andExpect(status().isUnsupportedMediaType());
+        }
+        mvc.perform(verificationUpload(owner, "IDENTITY_DOCUMENT", new MockMultipartFile("file", "scan.png", "image/png", png)))
+                .andExpect(status().isBadRequest());
+        mvc.perform(verificationUpload(owner, "STUDENT_CARD",
+                        new MockMultipartFile("file", "scan.png", "image/png", new byte[1025])))
+                .andExpect(status().is(413));
+        mvc.perform(get("/api/v1/verifications/me").header(HttpHeaders.AUTHORIZATION, owner.bearer()))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.totalElements").value(0));
+    }
+
+    @Test
+    void verificationRejectionAllowsResubmissionAndRetainsTheAuditTrail() throws Exception {
+        TestIdentity owner = testIdentity();
+        TestIdentity admin = verificationAdmin();
+        UUID first = submitVerification(owner, "STUDENT_CARD");
+        mvc.perform(verificationUpload(owner, "EMPLOYMENT_PROOF", verificationScan()))
+                .andExpect(status().isConflict());
+        mvc.perform(rejectVerification(admin, first, " too short "))
+                .andExpect(status().isBadRequest());
+        String reason = "The student card expiry date cannot be read.";
+        mvc.perform(rejectVerification(admin, first, reason)).andExpect(status().isOk())
+                .andExpect(jsonPath("$.status").value("REJECTED"))
+                .andExpect(jsonPath("$.rejectionReason").value(reason))
+                .andExpect(jsonPath("$.reviewedBy").value(admin.id().toString()))
+                .andExpect(jsonPath("$.reviewedAt").isNotEmpty());
+        mvc.perform(approveVerification(admin, first)).andExpect(status().isConflict());
+        UUID second = submitVerification(owner, "STUDENT_CARD");
+        assertNotEquals(first, second);
+        mvc.perform(get("/api/v1/verifications/me/{id}", first).header(HttpHeaders.AUTHORIZATION, owner.bearer()))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.rejectionReason").value(reason));
+        assertEquals(admin.id(), context.getBean(JdbcTemplate.class).queryForObject(
+                "SELECT reviewed_by FROM verification_documents WHERE id = ?", UUID.class, first));
+    }
+
+    @Test
+    void verificationAdminCanDownloadAndApproveButCannotReviewTheirOwnDocument() throws Exception {
+        TestIdentity owner = testIdentity();
+        TestIdentity admin = verificationAdmin();
+        UUID id = submitVerification(owner, "EMPLOYMENT_PROOF");
+        UUID ownId = submitVerification(admin, "INTERNSHIP_CONTRACT");
+        mvc.perform(approveVerification(owner, id)).andExpect(status().isForbidden());
+        mvc.perform(approveVerification(admin, ownId)).andExpect(status().isForbidden());
+        String key = context.getBean(JdbcTemplate.class).queryForObject(
+                "SELECT storage_key FROM verification_documents WHERE id = ?", String.class, id);
+        mvc.perform(get("/api/v1/admin/verifications/{id}/document", id)
+                        .header(HttpHeaders.AUTHORIZATION, admin.bearer()))
+                .andExpect(status().isOk()).andExpect(content().contentType(MediaType.IMAGE_PNG))
+                .andExpect(header().string(HttpHeaders.CACHE_CONTROL, "no-store"))
+                .andExpect(header().string(HttpHeaders.CONTENT_DISPOSITION, "attachment; filename=\"verification-" + id + ".png\""))
+                .andExpect(content().bytes(Files.readAllBytes(verificationStorage.resolve(key))));
+
+        mvc.perform(approveVerification(admin, id)).andExpect(status().isOk())
+                .andExpect(jsonPath("$.status").value("APPROVED"))
+                .andExpect(jsonPath("$.reviewedBy").value(admin.id().toString()))
+                .andExpect(jsonPath("$.reviewedAt").isNotEmpty())
+                .andExpect(jsonPath("$.rejectionReason").doesNotExist());
+        mvc.perform(verificationUpload(owner, "EMPLOYMENT_PROOF", verificationScan()))
+                .andExpect(status().isConflict());
+        mvc.perform(get("/api/v1/admin/verifications")
+                        .header(HttpHeaders.AUTHORIZATION, admin.bearer())
+                        .param("status", "APPROVED").param("documentType", "EMPLOYMENT_PROOF").param("size", "100"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.items[?(@.id=='" + id + "')].reviewedBy").value(
+                        org.hamcrest.Matchers.contains(admin.id().toString())));
+        mvc.perform(get("/api/v1/admin/verifications").header(HttpHeaders.AUTHORIZATION, admin.bearer())
+                        .param("status", "INVALID")).andExpect(status().isBadRequest());
+
+        context.getBean(JdbcTemplate.class).update("DELETE FROM user_roles WHERE user_id = ?", admin.id());
+        mvc.perform(get("/api/v1/admin/verifications/{id}/document", id)
+                        .header(HttpHeaders.AUTHORIZATION, admin.bearer())).andExpect(status().isForbidden());
+    }
+
+    @Test
+    void concurrentVerificationReviewsOnlyRecordOneDecision() throws Exception {
+        TestIdentity owner = testIdentity();
+        TestIdentity firstAdmin = verificationAdmin();
+        TestIdentity secondAdmin = verificationAdmin();
+        UUID id = submitVerification(owner, "INTERNSHIP_CONTRACT");
+        try (var executor = Executors.newFixedThreadPool(2)) {
+            List<Callable<Integer>> reviews = List.of(
+                    () -> mvc.perform(approveVerification(firstAdmin, id)).andReturn().getResponse().getStatus(),
+                    () -> mvc.perform(rejectVerification(secondAdmin, id, "The scan is unreadable.")).andReturn().getResponse().getStatus());
+            var results = executor.invokeAll(reviews, 15, TimeUnit.SECONDS);
+            assertEquals(Set.of(200, 409), Set.copyOf(List.of(results.get(0).get(), results.get(1).get())));
+            UUID reviewer = context.getBean(JdbcTemplate.class).queryForObject(
+                    "SELECT reviewed_by FROM verification_documents WHERE id = ?", UUID.class, id);
+            assertEquals(results.get(0).get() == 200 ? firstAdmin.id() : secondAdmin.id(), reviewer);
+        }
+    }
+
+    private static TestIdentity verificationAdmin() {
+        TestIdentity account = testIdentity();
+        context.getBean(JdbcTemplate.class).update(
+                "INSERT INTO user_roles (user_id, role_id) SELECT ?, id FROM roles WHERE name = 'ADMIN'", account.id());
+        var now = Instant.now();
+        var claims = JwtClaimsSet.builder().issuer("s7hab-ma").audience(List.of("s7hab-api"))
+                .subject(account.id().toString()).issuedAt(now).expiresAt(now.plusSeconds(120))
+                .claim("roles", List.of("ADMIN")).build();
+        String token = context.getBean(JwtEncoder.class)
+                .encode(JwtEncoderParameters.from(JwsHeader.with(MacAlgorithm.HS256).build(), claims)).getTokenValue();
+        return new TestIdentity(account.id(), "Bearer " + token);
+    }
+
+    private static UUID submitVerification(TestIdentity identity, String type) throws Exception {
+        return responseId(mvc.perform(verificationUpload(identity, type, verificationScan()))
+                .andExpect(status().isCreated()).andReturn().getResponse());
+    }
+
+    private static MockMultipartFile verificationScan() throws Exception {
+        return new MockMultipartFile("file", "../../private-name.png", "image/png", smallPng());
+    }
+
+    private static RequestBuilder verificationUpload(TestIdentity identity, String type, MockMultipartFile image) {
+        return multipart("/api/v1/verifications/documents").file(image).param("documentType", type)
+                .header(HttpHeaders.AUTHORIZATION, identity.bearer());
+    }
+
+    private static MockHttpServletRequestBuilder approveVerification(TestIdentity admin, UUID id) {
+        return patch("/api/v1/admin/verifications/{id}/approve", id).header(HttpHeaders.AUTHORIZATION, admin.bearer());
+    }
+
+    private static MockHttpServletRequestBuilder rejectVerification(TestIdentity admin, UUID id, String reason) {
+        return patch("/api/v1/admin/verifications/{id}/reject", id).header(HttpHeaders.AUTHORIZATION, admin.bearer())
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(context.getBean(JsonMapper.class).createObjectNode().put("reason", reason).toString());
     }
 
     private static void inTransaction(Consumer<EntityManager> test) {
