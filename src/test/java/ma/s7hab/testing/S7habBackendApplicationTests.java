@@ -43,6 +43,7 @@ import org.springframework.boot.builder.SpringApplicationBuilder;
 import org.springframework.boot.test.util.TestPropertyValues;
 import org.springframework.context.ConfigurableApplicationContext;
 import org.springframework.dao.DataIntegrityViolationException;
+import org.springframework.dao.DuplicateKeyException;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -75,8 +76,11 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.user;
 import static org.springframework.security.test.web.servlet.setup.SecurityMockMvcConfigurers.springSecurity;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.head;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.options;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.patch;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.content;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
@@ -202,7 +206,7 @@ class S7habBackendApplicationTests {
                 .filter(migration -> migration.getState() == MigrationState.SUCCESS)
                 .map(migration -> migration.getVersion().getVersion())
                 .collect(Collectors.toSet());
-        assertTrue(appliedVersions.containsAll(Set.of("1", "2", "3", "4")));
+        assertTrue(appliedVersions.containsAll(Set.of("1", "2", "3", "4", "5")));
     }
 
     @Test
@@ -540,6 +544,233 @@ class S7habBackendApplicationTests {
     }
 
     private record LoginSession(String access, Cookie refresh) {
+    }
+
+    @Test
+    void userCanCreateAndReadOwnProfileWithAnAccessTokenFromLogin() throws Exception {
+        String email = uniqueEmail();
+        register(email);
+        UUID userId = context.getBean(UserRepository.class).findByEmail(email).orElseThrow().getId();
+        String bearer = "Bearer " + login(email, csrfTokens()).access();
+
+        mvc.perform(get("/api/v1/users/me/profile").header(HttpHeaders.AUTHORIZATION, bearer))
+                .andExpect(status().isNotFound());
+        mvc.perform(patch("/api/v1/users/me/profile").header(HttpHeaders.AUTHORIZATION, bearer)
+                        .contentType(MediaType.APPLICATION_JSON).content("""
+                                {"bio":"About me"}
+                                """))
+                .andExpect(status().isNotFound());
+        mvc.perform(put("/api/v1/users/me/profile").header(HttpHeaders.AUTHORIZATION, bearer)
+                        .contentType(MediaType.APPLICATION_JSON).content(profileJson("Rabat")))
+                .andExpect(status().isCreated())
+                .andExpect(header().string(HttpHeaders.LOCATION, "/api/v1/users/me/profile"))
+                .andExpect(jsonPath("$.userId").value(userId.toString()))
+                .andExpect(jsonPath("$.profileType").value("STUDENT"))
+                .andExpect(jsonPath("$.createdAt").isNotEmpty());
+        mvc.perform(get("/api/v1/users/me/profile").header(HttpHeaders.AUTHORIZATION, bearer))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.city").value("Rabat"))
+                .andExpect(jsonPath("$.bio").value("Near campus"))
+                .andExpect(jsonPath("$.profilePictureKey").value("profiles/avatar.webp"));
+    }
+
+    @Test
+    void putReplacesAProfileAndPatchPreservesOmittedFieldsAndClearsNullOptionals() throws Exception {
+        ProfileIdentity owner = profileIdentity();
+        mvc.perform(profilePut(owner, profileJson("Rabat"))).andExpect(status().isCreated());
+        mvc.perform(patch("/api/v1/users/me/profile").header(HttpHeaders.AUTHORIZATION, owner.bearer())
+                        .contentType(MediaType.APPLICATION_JSON).content("""
+                                {"bio":null,"profilePictureKey":null,"profileType":"INTERN"}
+                                """))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.profileType").value("INTERN"))
+                .andExpect(jsonPath("$.city").value("Rabat"))
+                .andExpect(jsonPath("$.bio").doesNotExist())
+                .andExpect(jsonPath("$.profilePictureKey").doesNotExist());
+
+        mvc.perform(profilePut(owner, """
+                        {"city":"الرباط","profileType":"PROFESSIONAL"}
+                        """))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.city").value("الرباط"))
+                .andExpect(jsonPath("$.profileType").value("PROFESSIONAL"))
+                .andExpect(jsonPath("$.bio").doesNotExist());
+    }
+
+    @Test
+    void preferenceRequiresAProfileAndCanBeCreatedAndReplaced() throws Exception {
+        ProfileIdentity owner = profileIdentity();
+        mvc.perform(preferencesPut(owner, preferencesJson("0", "2500.50"))).andExpect(status().isNotFound());
+        mvc.perform(profilePut(owner, profileJson("Rabat"))).andExpect(status().isCreated());
+
+        mvc.perform(get("/api/v1/users/me/preferences").header(HttpHeaders.AUTHORIZATION, owner.bearer()))
+                .andExpect(status().isNotFound());
+        mvc.perform(preferencesPut(owner, preferencesJson("0", "2500.50")))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.petsPreference").value("PET_FRIENDLY"));
+        mvc.perform(preferencesPut(owner, preferencesJson("2000", "2000")))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.budgetMin").value(2000));
+        mvc.perform(get("/api/v1/users/me/preferences").header(HttpHeaders.AUTHORIZATION, owner.bearer()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.budgetMax").value(2000))
+                .andExpect(jsonPath("$.preferredCity").value("Salé"));
+    }
+
+    @Test
+    void publicProfileExposesOnlyItsWhitelistedFields() throws Exception {
+        ProfileIdentity owner = profileIdentity();
+        mvc.perform(profilePut(owner, profileJson("Rabat"))).andExpect(status().isCreated());
+        mvc.perform(preferencesPut(owner, preferencesJson("1500", "2500"))).andExpect(status().isCreated());
+
+        var response = mvc.perform(get("/api/v1/users/{id}/profile", owner.id()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.userId").value(owner.id().toString()))
+                .andExpect(jsonPath("$.firstName").value("Leila"))
+                .andExpect(jsonPath("$.bio").value("Near campus"))
+                .andExpect(jsonPath("$.city").value("Rabat"))
+                .andExpect(jsonPath("$.profileType").value("STUDENT"))
+                .andReturn().getResponse();
+        var json = context.getBean(JsonMapper.class).readTree(response.getContentAsString());
+        assertEquals(Set.of("userId", "firstName", "bio", "city", "profileType"), json.propertyNames());
+
+        mvc.perform(get("/api/v1/users/{id}/profile", UUID.randomUUID()))
+                .andExpect(status().isNotFound());
+        context.getBean(JdbcTemplate.class).update("UPDATE users SET status = 'SUSPENDED' WHERE id = ?", owner.id());
+        mvc.perform(get("/api/v1/users/{id}/profile", owner.id())).andExpect(status().isNotFound());
+        mvc.perform(profilePut(owner, profileJson("Salé"))).andExpect(status().isUnauthorized());
+    }
+
+    @Test
+    void profileWritesRequireBearerAndCannotTargetAnotherUserOrSetVerification() throws Exception {
+        ProfileIdentity owner = profileIdentity();
+        ProfileIdentity other = profileIdentity();
+        mvc.perform(profilePut(owner, profileJson("Rabat"))).andExpect(status().isCreated());
+
+        mvc.perform(get("/api/v1/users/me/profile")).andExpect(status().isUnauthorized());
+        mvc.perform(head("/api/v1/users/me/profile")).andExpect(status().isUnauthorized());
+        mvc.perform(get("/api/v1/users/me/preferences")).andExpect(status().isUnauthorized());
+        mvc.perform(put("/api/v1/users/me/profile").contentType(MediaType.APPLICATION_JSON)
+                        .content(profileJson("Rabat"))).andExpect(status().isUnauthorized());
+        mvc.perform(patch("/api/v1/users/me/profile").contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"city":"Salé"}
+                                """)).andExpect(status().isUnauthorized());
+        mvc.perform(put("/api/v1/users/me/preferences").contentType(MediaType.APPLICATION_JSON)
+                        .content(preferencesJson("0", "2500"))).andExpect(status().isUnauthorized());
+
+        mvc.perform(put("/api/v1/users/{id}/profile", owner.id())
+                        .header(HttpHeaders.AUTHORIZATION, other.bearer())
+                        .contentType(MediaType.APPLICATION_JSON).content(profileJson("Salé")))
+                .andExpect(status().isMethodNotAllowed());
+        mvc.perform(profilePut(other, """
+                        {"userId":"%s","city":"Salé","profileType":"INTERN"}
+                        """.formatted(owner.id())))
+                .andExpect(status().isBadRequest());
+        mvc.perform(patch("/api/v1/users/me/profile").header(HttpHeaders.AUTHORIZATION, owner.bearer())
+                        .contentType(MediaType.APPLICATION_JSON).content("""
+                                {"verificationStatus":"APPROVED"}
+                                """))
+                .andExpect(status().isBadRequest());
+        mvc.perform(get("/api/v1/users/{id}/profile", owner.id()))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.city").value("Rabat"));
+    }
+
+    @Test
+    void profileAndBudgetValidationUseTheCommonErrorFormat() throws Exception {
+        ProfileIdentity owner = profileIdentity();
+        for (String payload : List.of(
+                """
+                {"profileType":"STUDENT"}
+                """,
+                profileJson("123"),
+                profileJson("Rabat").replace("STUDENT", "UNKNOWN"),
+                """
+                {"city":"Rabat","profileType":0}
+                """,
+                profileJson("Rabat").replace("Near campus", "x".repeat(1001)),
+                profileJson("Rabat").replace("profiles/avatar.webp", "../private/identity.webp"))) {
+            mvc.perform(profilePut(owner, payload)).andExpect(status().isBadRequest())
+                    .andExpect(jsonPath("$.status").value(400));
+        }
+        mvc.perform(profilePut(owner, profileJson("Rabat"))).andExpect(status().isCreated());
+        for (String patchBody : List.of("{}", "{\"city\":null}", "{\"profileType\":null}")) {
+            mvc.perform(patch("/api/v1/users/me/profile").header(HttpHeaders.AUTHORIZATION, owner.bearer())
+                            .contentType(MediaType.APPLICATION_JSON).content(patchBody))
+                    .andExpect(status().isBadRequest());
+        }
+        mvc.perform(preferencesPut(owner, preferencesJson("2500", "2000")))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.violations[0].field").value("budgetRangeValid"));
+        for (String payload : List.of(preferencesJson("-1", "2500"),
+                preferencesJson("1.001", "2500"),
+                preferencesJson("0", "10000000000"),
+                preferencesJson("0", "2500").replace("PET_FRIENDLY", "UNKNOWN"))) {
+            mvc.perform(preferencesPut(owner, payload)).andExpect(status().isBadRequest());
+        }
+    }
+
+    @Test
+    void concurrentProfileCreationAndDatabaseUniquenessAllowOnlyOneProfilePerUser() throws Exception {
+        ProfileIdentity owner = profileIdentity();
+        Callable<Integer> creation = () -> mvc.perform(profilePut(owner, profileJson("Rabat")))
+                .andReturn().getResponse().getStatus();
+        try (var executor = Executors.newFixedThreadPool(2)) {
+            var results = executor.invokeAll(List.of(creation, creation), 15, TimeUnit.SECONDS);
+            assertEquals(Set.of(200, 201), Set.copyOf(List.of(results.get(0).get(), results.get(1).get())));
+        }
+        JdbcTemplate jdbc = context.getBean(JdbcTemplate.class);
+        assertEquals(1, jdbc.queryForObject("SELECT COUNT(*) FROM user_profiles WHERE user_id = ?",
+                Integer.class, owner.id()));
+        assertThrows(DuplicateKeyException.class, () -> jdbc.update("""
+                INSERT INTO user_profiles (id, user_id, city, profile_type, created_at, updated_at)
+                VALUES (?, ?, 'Rabat', 'STUDENT', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
+                """, UUID.randomUUID(), owner.id()));
+
+        mvc.perform(preferencesPut(owner, preferencesJson("0", "2500"))).andExpect(status().isCreated());
+        UUID profileId = jdbc.queryForObject("SELECT id FROM user_profiles WHERE user_id = ?", UUID.class, owner.id());
+        assertThrows(DuplicateKeyException.class, () -> jdbc.update("""
+                INSERT INTO roommate_preferences (id, profile_id, budget_min, budget_max, preferred_city,
+                    smoking_preference, pets_preference, lifestyle_preference, created_at, updated_at)
+                VALUES (?, ?, 1000, 2000, 'Rabat', 'ANY', 'ANY', 'ANY', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
+                """, UUID.randomUUID(), profileId));
+    }
+
+    private static ProfileIdentity profileIdentity() {
+        User user = context.getBean(UserRepository.class).save(new User("Leila", "PrivateLastName", uniqueEmail(),
+                "unusable-test-password-hash", "+212600000000", null));
+        var now = Instant.now();
+        var claims = JwtClaimsSet.builder().issuer("s7hab-ma").audience(List.of("s7hab-api"))
+                .subject(user.getId().toString()).issuedAt(now).expiresAt(now.plusSeconds(120)).build();
+        String token = context.getBean(JwtEncoder.class)
+                .encode(JwtEncoderParameters.from(JwsHeader.with(MacAlgorithm.HS256).build(), claims)).getTokenValue();
+        return new ProfileIdentity(user.getId(), "Bearer " + token);
+    }
+
+    private static MockHttpServletRequestBuilder profilePut(ProfileIdentity identity, String json) {
+        return put("/api/v1/users/me/profile").header(HttpHeaders.AUTHORIZATION, identity.bearer())
+                .contentType(MediaType.APPLICATION_JSON).content(json);
+    }
+
+    private static MockHttpServletRequestBuilder preferencesPut(ProfileIdentity identity, String json) {
+        return put("/api/v1/users/me/preferences").header(HttpHeaders.AUTHORIZATION, identity.bearer())
+                .contentType(MediaType.APPLICATION_JSON).content(json);
+    }
+
+    private static String profileJson(String city) {
+        return """
+                {"bio":"Near campus","city":"%s","profileType":"STUDENT","profilePictureKey":"profiles/avatar.webp"}
+                """.formatted(city);
+    }
+
+    private static String preferencesJson(String min, String max) {
+        return """
+                {"budgetMin":%s,"budgetMax":%s,"preferredCity":"Salé","smokingPreference":"SMOKE_FREE",
+                 "petsPreference":"PET_FRIENDLY","lifestylePreference":"QUIET"}
+                """.formatted(min, max);
+    }
+
+    private record ProfileIdentity(UUID id, String bearer) {
     }
 
     private static void inTransaction(Consumer<EntityManager> test) {
