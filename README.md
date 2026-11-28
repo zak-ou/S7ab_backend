@@ -91,7 +91,12 @@ Compose reads `.env` for interpolation. For a direct Maven or JAR run, supply va
 | `POST /api/v1/auth/login` | Authenticates and starts a session |
 | `POST /api/v1/auth/refresh` | Rotates the refresh token and issues a new access JWT |
 | `POST /api/v1/auth/logout` | Revokes the presented refresh token |
-| `GET /api/v1/users/me` | Returns the authenticated user's profile |
+| `GET /api/v1/users/me` | Returns the authenticated user's account details |
+| `GET, PUT, PATCH /api/v1/users/me/profile` | Reads or updates the user's roommate profile |
+| `GET /api/v1/users/{id}/profile` | Reads an active user's public profile |
+| `GET, PUT /api/v1/users/me/preferences` | Reads or replaces the user's roommate preferences |
+
+See the [user profile guide](docs/user-profile.md) for request examples, validation, and privacy rules.
 
 ```sh
 curl -fsS http://localhost:8080/api/v1/health
