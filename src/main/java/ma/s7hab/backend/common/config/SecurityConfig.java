@@ -85,7 +85,8 @@ public class SecurityConfig {
                         .dispatcherTypeMatchers(DispatcherType.ERROR).permitAll()
                         .requestMatchers(HttpMethod.GET, PUBLIC_ROUTES).permitAll()
                         .requestMatchers(HttpMethod.HEAD, PUBLIC_ROUTES).permitAll()
-                        .requestMatchers(HttpMethod.GET, ApiPaths.AUTH + "/csrf").permitAll()
+                        .requestMatchers(HttpMethod.GET, ApiPaths.AUTH + "/csrf", ApiPaths.PUBLIC_PROFILE).permitAll()
+                        .requestMatchers(HttpMethod.HEAD, ApiPaths.PUBLIC_PROFILE).permitAll()
                         .requestMatchers(HttpMethod.POST, ApiPaths.AUTH + "/register", ApiPaths.AUTH + "/login",
                                 ApiPaths.AUTH + "/refresh", ApiPaths.AUTH + "/logout").permitAll()
                         .requestMatchers(ApiPaths.V1 + "/admin/**").hasRole("ADMIN")

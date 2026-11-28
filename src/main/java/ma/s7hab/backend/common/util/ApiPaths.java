@@ -4,6 +4,9 @@ public final class ApiPaths {
 
     public static final String V1 = "/api/v1";
     public static final String AUTH = V1 + "/auth";
+    public static final String MY_PROFILE = V1 + "/users/me/profile";
+    public static final String MY_PREFERENCES = V1 + "/users/me/preferences";
+    public static final String PUBLIC_PROFILE = V1 + "/users/{id:[0-9a-fA-F-]{36}}/profile";
     public static final String HEALTH = V1 + "/health";
 
     private ApiPaths() {
