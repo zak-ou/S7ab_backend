@@ -1,0 +1,1 @@
+-- Establish the application schema baseline. Domain tables start in future migrations.
