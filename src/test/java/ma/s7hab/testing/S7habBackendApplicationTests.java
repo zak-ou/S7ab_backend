@@ -1,7 +1,11 @@
 package ma.s7hab.testing;
 
+import java.awt.image.BufferedImage;
+import java.io.ByteArrayOutputStream;
 import java.math.BigDecimal;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.security.MessageDigest;
 import java.security.SecureRandom;
 import java.time.Instant;
@@ -20,6 +24,7 @@ import java.util.function.Consumer;
 import java.util.stream.Collectors;
 
 import javax.crypto.spec.SecretKeySpec;
+import javax.imageio.ImageIO;
 
 import jakarta.persistence.EntityManager;
 import jakarta.persistence.EntityManagerFactory;
@@ -39,6 +44,7 @@ import org.hibernate.exception.ConstraintViolationException;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 import org.springframework.boot.builder.SpringApplicationBuilder;
 import org.springframework.boot.test.util.TestPropertyValues;
 import org.springframework.context.ConfigurableApplicationContext;
@@ -49,6 +55,7 @@ import org.springframework.http.MediaType;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.mock.web.MockCookie;
 import org.springframework.mock.web.MockHttpServletResponse;
+import org.springframework.mock.web.MockMultipartFile;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.security.oauth2.jose.jws.MacAlgorithm;
 import org.springframework.security.oauth2.jwt.JwsHeader;
@@ -57,6 +64,8 @@ import org.springframework.security.oauth2.jwt.JwtEncoder;
 import org.springframework.security.oauth2.jwt.JwtEncoderParameters;
 import org.springframework.security.oauth2.jwt.NimbusJwtEncoder;
 import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.test.web.servlet.RequestBuilder;
+import org.springframework.test.web.servlet.ResultActions;
 import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -75,8 +84,10 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.user;
 import static org.springframework.security.test.web.servlet.setup.SecurityMockMvcConfigurers.springSecurity;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.head;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.multipart;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.options;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.patch;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
@@ -89,6 +100,9 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 class S7habBackendApplicationTests {
 
     private static final String PASSWORD = "a-good-test-password";
+
+    @TempDir
+    static Path listingStorage;
 
     private static ConfigurableApplicationContext context;
     private static MockMvc mvc;
@@ -104,6 +118,9 @@ class S7habBackendApplicationTests {
                         "spring.datasource.url=" + System.getenv().getOrDefault("S7HAB_TEST_DB_URL", "jdbc:h2:mem:s7hab"),
                         "spring.datasource.username=" + System.getenv().getOrDefault("S7HAB_TEST_DB_USER", "sa"),
                         "spring.datasource.password=" + System.getenv().getOrDefault("S7HAB_TEST_DB_PASSWORD", ""),
+                        "app.listings.storage-root=" + listingStorage,
+                        "app.listings.max-images=2",
+                        "app.listings.image-max-size=1KB",
                         "app.cors.allowed-origins=http://localhost:3000"
                 ).applyTo(application))
                 .run();
@@ -206,7 +223,7 @@ class S7habBackendApplicationTests {
                 .filter(migration -> migration.getState() == MigrationState.SUCCESS)
                 .map(migration -> migration.getVersion().getVersion())
                 .collect(Collectors.toSet());
-        assertTrue(appliedVersions.containsAll(Set.of("1", "2", "3", "4", "5")));
+        assertTrue(appliedVersions.containsAll(Set.of("1", "2", "3", "4", "5", "6")));
     }
 
     @Test
@@ -576,7 +593,7 @@ class S7habBackendApplicationTests {
 
     @Test
     void putReplacesAProfileAndPatchPreservesOmittedFieldsAndClearsNullOptionals() throws Exception {
-        ProfileIdentity owner = profileIdentity();
+        TestIdentity owner = testIdentity();
         mvc.perform(profilePut(owner, profileJson("Rabat"))).andExpect(status().isCreated());
         mvc.perform(patch("/api/v1/users/me/profile").header(HttpHeaders.AUTHORIZATION, owner.bearer())
                         .contentType(MediaType.APPLICATION_JSON).content("""
@@ -599,7 +616,7 @@ class S7habBackendApplicationTests {
 
     @Test
     void preferenceRequiresAProfileAndCanBeCreatedAndReplaced() throws Exception {
-        ProfileIdentity owner = profileIdentity();
+        TestIdentity owner = testIdentity();
         mvc.perform(preferencesPut(owner, preferencesJson("0", "2500.50"))).andExpect(status().isNotFound());
         mvc.perform(profilePut(owner, profileJson("Rabat"))).andExpect(status().isCreated());
 
@@ -619,7 +636,7 @@ class S7habBackendApplicationTests {
 
     @Test
     void publicProfileExposesOnlyItsWhitelistedFields() throws Exception {
-        ProfileIdentity owner = profileIdentity();
+        TestIdentity owner = testIdentity();
         mvc.perform(profilePut(owner, profileJson("Rabat"))).andExpect(status().isCreated());
         mvc.perform(preferencesPut(owner, preferencesJson("1500", "2500"))).andExpect(status().isCreated());
 
@@ -643,8 +660,8 @@ class S7habBackendApplicationTests {
 
     @Test
     void profileWritesRequireBearerAndCannotTargetAnotherUserOrSetVerification() throws Exception {
-        ProfileIdentity owner = profileIdentity();
-        ProfileIdentity other = profileIdentity();
+        TestIdentity owner = testIdentity();
+        TestIdentity other = testIdentity();
         mvc.perform(profilePut(owner, profileJson("Rabat"))).andExpect(status().isCreated());
 
         mvc.perform(get("/api/v1/users/me/profile")).andExpect(status().isUnauthorized());
@@ -678,7 +695,7 @@ class S7habBackendApplicationTests {
 
     @Test
     void profileAndBudgetValidationUseTheCommonErrorFormat() throws Exception {
-        ProfileIdentity owner = profileIdentity();
+        TestIdentity owner = testIdentity();
         for (String payload : List.of(
                 """
                 {"profileType":"STUDENT"}
@@ -712,7 +729,7 @@ class S7habBackendApplicationTests {
 
     @Test
     void concurrentProfileCreationAndDatabaseUniquenessAllowOnlyOneProfilePerUser() throws Exception {
-        ProfileIdentity owner = profileIdentity();
+        TestIdentity owner = testIdentity();
         Callable<Integer> creation = () -> mvc.perform(profilePut(owner, profileJson("Rabat")))
                 .andReturn().getResponse().getStatus();
         try (var executor = Executors.newFixedThreadPool(2)) {
@@ -736,7 +753,7 @@ class S7habBackendApplicationTests {
                 """, UUID.randomUUID(), profileId));
     }
 
-    private static ProfileIdentity profileIdentity() {
+    private static TestIdentity testIdentity() {
         User user = context.getBean(UserRepository.class).save(new User("Leila", "PrivateLastName", uniqueEmail(),
                 "unusable-test-password-hash", "+212600000000", null));
         var now = Instant.now();
@@ -744,15 +761,15 @@ class S7habBackendApplicationTests {
                 .subject(user.getId().toString()).issuedAt(now).expiresAt(now.plusSeconds(120)).build();
         String token = context.getBean(JwtEncoder.class)
                 .encode(JwtEncoderParameters.from(JwsHeader.with(MacAlgorithm.HS256).build(), claims)).getTokenValue();
-        return new ProfileIdentity(user.getId(), "Bearer " + token);
+        return new TestIdentity(user.getId(), "Bearer " + token);
     }
 
-    private static MockHttpServletRequestBuilder profilePut(ProfileIdentity identity, String json) {
+    private static MockHttpServletRequestBuilder profilePut(TestIdentity identity, String json) {
         return put("/api/v1/users/me/profile").header(HttpHeaders.AUTHORIZATION, identity.bearer())
                 .contentType(MediaType.APPLICATION_JSON).content(json);
     }
 
-    private static MockHttpServletRequestBuilder preferencesPut(ProfileIdentity identity, String json) {
+    private static MockHttpServletRequestBuilder preferencesPut(TestIdentity identity, String json) {
         return put("/api/v1/users/me/preferences").header(HttpHeaders.AUTHORIZATION, identity.bearer())
                 .contentType(MediaType.APPLICATION_JSON).content(json);
     }
@@ -770,7 +787,217 @@ class S7habBackendApplicationTests {
                 """.formatted(min, max);
     }
 
-    private record ProfileIdentity(UUID id, String bearer) {
+    private record TestIdentity(UUID id, String bearer) {
+    }
+
+    @Test
+    void createsBothListingTypesAsDraftsAndListsThemOnlyForTheOwner() throws Exception {
+        TestIdentity owner = testIdentity();
+        UUID offer = createListing(owner, "OFFER", "Rabat", "1800");
+        UUID search = createListing(owner, "LOOKING_FOR_ROOMMATE", "Salé", "1300");
+
+        mvc.perform(get("/api/v1/listings/{id}", offer)).andExpect(status().isNotFound());
+        mvc.perform(get("/api/v1/listings/{id}", search).header(HttpHeaders.AUTHORIZATION, owner.bearer()))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.listingType").value("LOOKING_FOR_ROOMMATE"));
+        mvc.perform(get("/api/v1/users/me/listings")).andExpect(status().isUnauthorized());
+        mvc.perform(get("/api/v1/users/me/listings").header(HttpHeaders.AUTHORIZATION, owner.bearer()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.totalElements").value(2))
+                .andExpect(jsonPath("$.items[0].status").value("DRAFT"));
+    }
+
+    @Test
+    void publicSearchCombinesFiltersAndPaginatesInBudgetOrder() throws Exception {
+        TestIdentity owner = testIdentity();
+        String city = "Rabat " + UUID.randomUUID().toString().substring(0, 8);
+        UUID expensive = createListing(owner, "OFFER", city, "2200");
+        UUID affordable = createListing(owner, "OFFER", city, "1800.50");
+        UUID wrongType = createListing(owner, "LOOKING_FOR_ROOMMATE", city, "1900");
+        UUID overBudget = createListing(owner, "OFFER", city, "3000");
+        UUID later = createListing(owner, listingJson("OFFER", city, "1950").replace("2027-01-15", "2027-02-01"));
+        UUID paused = createListing(owner, "OFFER", city, "2000");
+        for (UUID id : List.of(expensive, affordable, wrongType, overBudget, later, paused)) {
+            setListingStatus(owner, id, "ACTIVE").andExpect(status().isOk());
+        }
+        setListingStatus(owner, paused, "PAUSED").andExpect(status().isOk());
+
+        mvc.perform(listingSearch(city).param("page", "0"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.items[0].id").value(affordable.toString()))
+                .andExpect(jsonPath("$.totalElements").value(2))
+                .andExpect(jsonPath("$.totalPages").value(2));
+        mvc.perform(listingSearch(city).param("page", "1"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.items[0].id").value(expensive.toString()));
+        mvc.perform(get("/api/v1/listings/{id}", affordable))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.status").value("ACTIVE"))
+                .andExpect(jsonPath("$.ownerId").value(owner.id().toString()))
+                .andExpect(jsonPath("$.owner").doesNotExist())
+                .andExpect(jsonPath("$.email").doesNotExist())
+                .andExpect(jsonPath("$.phoneNumber").doesNotExist());
+    }
+
+    @Test
+    void validatesListingPayloadAndSearchParameters() throws Exception {
+        TestIdentity owner = testIdentity();
+        for (String payload : List.of(listingJson("OFFER", "Rabat", "0"),
+                listingJson("OFFER", "Rabat", "1.123"),
+                listingJson("OFFER", "Rabat", "2000").replace("Room near campus", "x".repeat(161)),
+                listingJson("OFFER", "Rabat", "2000").replace("Quiet home", "x".repeat(4001)),
+                listingJson("INVALID", "Rabat", "2000"),
+                listingJson("OFFER", "Rabat", "2000").stripTrailing().replace("}", ",\"ownerId\":\"other\"}"))) {
+            mvc.perform(post("/api/v1/listings").header(HttpHeaders.AUTHORIZATION, owner.bearer())
+                            .contentType(MediaType.APPLICATION_JSON).content(payload))
+                    .andExpect(status().isBadRequest()).andExpect(jsonPath("$.status").value(400));
+        }
+        mvc.perform(get("/api/v1/listings").param("minBudget", "2000").param("maxBudget", "1000"))
+                .andExpect(status().isBadRequest());
+        mvc.perform(get("/api/v1/listings").param("sort", "owner.passwordHash,asc"))
+                .andExpect(status().isBadRequest());
+        mvc.perform(get("/api/v1/listings").param("size", "101"))
+                .andExpect(status().isBadRequest());
+    }
+
+    @Test
+    void onlyTheOwnerCanUpdateAndDriveTheListingLifecycle() throws Exception {
+        TestIdentity owner = testIdentity();
+        TestIdentity other = testIdentity();
+        UUID id = createListing(owner, "OFFER", "Rabat", "1800");
+        mvc.perform(put("/api/v1/listings/{id}", id).header(HttpHeaders.AUTHORIZATION, other.bearer())
+                        .contentType(MediaType.APPLICATION_JSON).content(listingJson("OFFER", "Salé", "2100")))
+                .andExpect(status().isNotFound());
+        setListingStatus(other, id, "ACTIVE").andExpect(status().isNotFound());
+        mvc.perform(delete("/api/v1/listings/{id}", id).header(HttpHeaders.AUTHORIZATION, other.bearer()))
+                .andExpect(status().isNotFound());
+
+        mvc.perform(put("/api/v1/listings/{id}", id).header(HttpHeaders.AUTHORIZATION, owner.bearer())
+                        .contentType(MediaType.APPLICATION_JSON).content(listingJson("OFFER", "Salé", "2100")))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.monthlyBudget").value(2100))
+                .andExpect(jsonPath("$.city").value("Salé"))
+                .andExpect(jsonPath("$.status").value("DRAFT"));
+        setListingStatus(owner, id, "PAUSED").andExpect(status().isConflict());
+        setListingStatus(owner, id, "ACTIVE").andExpect(status().isOk());
+        setListingStatus(owner, id, "PAUSED").andExpect(status().isOk());
+        mvc.perform(get("/api/v1/listings/{id}", id)).andExpect(status().isNotFound());
+        setListingStatus(owner, id, "ACTIVE").andExpect(status().isOk());
+        setListingStatus(owner, id, "CLOSED").andExpect(status().isOk());
+        setListingStatus(owner, id, "ACTIVE").andExpect(status().isConflict());
+        mvc.perform(get("/api/v1/listings/{id}", id)).andExpect(status().isNotFound());
+        mvc.perform(get("/api/v1/listings/{id}", id).header(HttpHeaders.AUTHORIZATION, owner.bearer()))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.status").value("CLOSED"));
+        mvc.perform(delete("/api/v1/listings/{id}", id).header(HttpHeaders.AUTHORIZATION, owner.bearer()))
+                .andExpect(status().isNoContent());
+        mvc.perform(get("/api/v1/listings/{id}", id).header(HttpHeaders.AUTHORIZATION, owner.bearer()))
+                .andExpect(status().isNotFound());
+    }
+
+    @Test
+    void imageAccessFollowsListingVisibilityAndDeletionRemovesStoredFiles() throws Exception {
+        TestIdentity owner = testIdentity();
+        TestIdentity other = testIdentity();
+        UUID listing = createListing(owner, "OFFER", "Rabat", "1800");
+        UUID unrelatedListing = createListing(owner, "OFFER", "Salé", "1500");
+        var png = new MockMultipartFile("file", "../../photo.svg", "application/octet-stream", smallPng());
+        mvc.perform(imageUpload(other, listing, png)).andExpect(status().isNotFound());
+        var response = mvc.perform(imageUpload(owner, listing, png))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.displayOrder").value(0))
+                .andExpect(jsonPath("$.storageKey").doesNotExist())
+                .andReturn().getResponse();
+        UUID first = responseId(response);
+        String url = response.getHeader(HttpHeaders.LOCATION);
+        Path firstFile = storedImage(first);
+        assertTrue(Files.isRegularFile(firstFile));
+        mvc.perform(get(url)).andExpect(status().isNotFound());
+        mvc.perform(get(url).header(HttpHeaders.AUTHORIZATION, owner.bearer()))
+                .andExpect(status().isOk()).andExpect(content().contentType(MediaType.IMAGE_PNG));
+        mvc.perform(delete(url).header(HttpHeaders.AUTHORIZATION, other.bearer()))
+                .andExpect(status().isNotFound());
+        mvc.perform(delete("/api/v1/listings/{id}/images/{imageId}", unrelatedListing, first)
+                        .header(HttpHeaders.AUTHORIZATION, owner.bearer()))
+                .andExpect(status().isNotFound());
+
+        UUID second = responseId(mvc.perform(imageUpload(owner, listing, png)).andExpect(status().isCreated())
+                .andExpect(jsonPath("$.displayOrder").value(1)).andReturn().getResponse());
+        Path secondFile = storedImage(second);
+        mvc.perform(imageUpload(owner, listing, png)).andExpect(status().isConflict());
+        setListingStatus(owner, listing, "ACTIVE").andExpect(status().isOk());
+        mvc.perform(get(url)).andExpect(status().isOk()).andExpect(content().contentType(MediaType.IMAGE_PNG));
+
+        mvc.perform(delete(url).header(HttpHeaders.AUTHORIZATION, owner.bearer()))
+                .andExpect(status().isNoContent());
+        assertFalse(Files.exists(firstFile));
+        mvc.perform(get(url)).andExpect(status().isNotFound());
+        mvc.perform(delete("/api/v1/listings/{id}", listing).header(HttpHeaders.AUTHORIZATION, owner.bearer()))
+                .andExpect(status().isNoContent());
+        assertFalse(Files.exists(secondFile));
+        assertEquals(0, context.getBean(JdbcTemplate.class).queryForObject(
+                "SELECT COUNT(*) FROM listing_images WHERE listing_id = ?", Integer.class, listing));
+    }
+
+    @Test
+    void rejectsSpoofedAndOversizedImages() throws Exception {
+        TestIdentity owner = testIdentity();
+        UUID listing = createListing(owner, "OFFER", "Rabat", "1800");
+        var spoofed = new MockMultipartFile("file", "photo.png", "image/png",
+                "<svg>not an image</svg>".getBytes(StandardCharsets.UTF_8));
+        mvc.perform(imageUpload(owner, listing, spoofed)).andExpect(status().isUnsupportedMediaType());
+        var oversized = new MockMultipartFile("file", "photo.png", "image/png", new byte[1025]);
+        mvc.perform(imageUpload(owner, listing, oversized)).andExpect(status().is(413));
+        mvc.perform(get("/api/v1/listings/{id}", listing).header(HttpHeaders.AUTHORIZATION, owner.bearer()))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.images.length()").value(0));
+    }
+
+    private static MockHttpServletRequestBuilder listingSearch(String city) {
+        return get("/api/v1/listings").param("city", city).param("neighborhood", "Agdal")
+                .param("listingType", "OFFER").param("minBudget", "1700").param("maxBudget", "2400")
+                .param("availableFrom", "2027-01-16").param("size", "1").param("sort", "monthlyBudget,asc");
+    }
+
+    private static UUID createListing(TestIdentity owner, String type, String city, String budget) throws Exception {
+        return createListing(owner, listingJson(type, city, budget));
+    }
+
+    private static UUID createListing(TestIdentity owner, String payload) throws Exception {
+        return responseId(mvc.perform(post("/api/v1/listings").header(HttpHeaders.AUTHORIZATION, owner.bearer())
+                        .contentType(MediaType.APPLICATION_JSON).content(payload))
+                .andExpect(status().isCreated()).andExpect(jsonPath("$.status").value("DRAFT"))
+                .andReturn().getResponse());
+    }
+
+    private static ResultActions setListingStatus(TestIdentity owner, UUID id, String state) throws Exception {
+        return mvc.perform(patch("/api/v1/listings/{id}/status", id).header(HttpHeaders.AUTHORIZATION, owner.bearer())
+                .contentType(MediaType.APPLICATION_JSON).content("{\"status\":\"" + state + "\"}"));
+    }
+
+    private static RequestBuilder imageUpload(TestIdentity identity, UUID listing, MockMultipartFile image) {
+        return multipart("/api/v1/listings/{id}/images", listing).file(image)
+                .header(HttpHeaders.AUTHORIZATION, identity.bearer());
+    }
+
+    private static UUID responseId(MockHttpServletResponse response) throws Exception {
+        return UUID.fromString(context.getBean(JsonMapper.class).readTree(response.getContentAsString())
+                .get("id").asString());
+    }
+
+    private static Path storedImage(UUID id) {
+        return listingStorage.resolve(context.getBean(JdbcTemplate.class).queryForObject(
+                "SELECT storage_key FROM listing_images WHERE id = ?", String.class, id));
+    }
+
+    private static byte[] smallPng() throws Exception {
+        var image = new BufferedImage(2, 2, BufferedImage.TYPE_INT_RGB);
+        var output = new ByteArrayOutputStream();
+        ImageIO.write(image, "png", output);
+        return output.toByteArray();
+    }
+
+    private static String listingJson(String type, String city, String budget) {
+        return """
+                {"title":"Room near campus","description":"Quiet home","listingType":"%s","city":"%s",
+                 "neighborhood":"Agdal","monthlyBudget":%s,"genderPreference":"ANY","availableFrom":"2027-01-15"}
+                """.formatted(type, city, budget);
     }
 
     private static void inTransaction(Consumer<EntityManager> test) {
