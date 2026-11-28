@@ -81,11 +81,15 @@ public class User {
                 String phoneNumber, Gender gender) {
         this.firstName = firstName;
         this.lastName = lastName;
-        this.email = email.strip().toLowerCase(Locale.ROOT);
+        this.email = normalizeEmail(email);
         this.passwordHash = passwordHash;
         this.phoneNumber = phoneNumber;
         this.gender = gender;
         this.status = Status.ACTIVE;
+    }
+
+    public static String normalizeEmail(String email) {
+        return email.strip().toLowerCase(Locale.ROOT);
     }
 
     public void addRole(Role role) {
