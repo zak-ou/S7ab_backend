@@ -1,6 +1,6 @@
 # S7hab.ma MVP database
 
-Flyway owns the schema. Hibernate uses `ddl-auto: validate` and checks the JPA mappings at startup. `V1__initialize_schema.sql` is the baseline already applied by the initialized backend. `V2__initial_schema.sql` introduces the MVP tables. A fresh database applies both migrations, while a database at V1 applies only V2.
+Flyway owns the schema. Hibernate uses `ddl-auto: validate` and checks the JPA mappings at startup. `V1__initialize_schema.sql` is the baseline already applied by the initialized backend. `V2__initial_schema.sql` introduces the MVP tables. A fresh database applies V1 and V2 in order. V3 and V4 add the authentication roles and refresh-token table described in the [authentication guide](authentication.md).
 
 ## Entity relationships
 
@@ -89,7 +89,7 @@ erDiagram
 - Verification starts at `PENDING` with a null review time. `APPROVED` and `REJECTED` require a review time at or after submission. Document type remains a string while the allowed document types are being defined.
 - Deleting a listing cascades to its image rows. Deleting a user cascades to their role assignments. Users with listings or verification documents and roles still assigned to users are protected by their foreign keys. Object deletion and document retention need their own workflow.
 - Audit and review columns use `TIMESTAMP(6) WITHOUT TIME ZONE` mapped to `LocalDateTime`. JPA populates creation and update timestamps when writing entities. Use a consistent application timezone across environments. Direct SQL writes provide and maintain their own timestamps.
-- City and neighborhood are text. City filtering currently assumes exact, consistently spelled values. A city catalogue, structured lifestyle preferences, role seeding, and status transition rules remain product decisions.
+- City and neighborhood are text. City filtering currently assumes exact, consistently spelled values. A city catalogue, structured lifestyle preferences and status transition rules remain product decisions.
 
 ## Indexes
 
@@ -104,4 +104,4 @@ erDiagram
 
 ## Verification
 
-Run `mvn clean verify` to apply both migrations and exercise the JPA mappings and constraints using the existing test suite. Tests default to a fresh in-memory H2 database. To run the same suite on a disposable PostgreSQL database, set `S7HAB_TEST_DB_URL`, `S7HAB_TEST_DB_USER`, and `S7HAB_TEST_DB_PASSWORD` for the Maven process. Flyway applies the migrations to the test database on startup.
+Run `mvn clean verify` to apply the migrations and exercise the JPA mappings and constraints using the existing test suite. Tests default to a fresh in-memory H2 database. To run the same suite on a disposable PostgreSQL database, set `S7HAB_TEST_DB_URL`, `S7HAB_TEST_DB_USER`, and `S7HAB_TEST_DB_PASSWORD` for the Maven process. Flyway applies the migrations to the test database on startup.

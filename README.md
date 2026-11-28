@@ -20,11 +20,11 @@ The backend is a modular monolith with one deployable application. All modules l
 
 The user, listing, and verification modules contain the initial JPA entities. Flyway applies versioned SQL migrations from `src/main/resources/db/migration` at startup and Hibernate validates the schema. See [the database design](docs/database-design.md) for relationships, constraints, indexes, and migration history.
 
-Security is stateless. Health routes and the reserved OpenAPI and Swagger UI paths allow anonymous GET and HEAD requests. CORS accepts the configured Next.js origins for `/api/v1/**`. Other routes require authentication and return HTTP 401 to anonymous clients. JWT and generated documentation will be wired in when their respective features are implemented.
+Security is stateless. Health routes and the reserved OpenAPI and Swagger UI paths allow anonymous GET and HEAD requests. CORS accepts the configured Next.js origins for `/api/v1/**`. Other routes require authentication and return HTTP 401 to anonymous clients. Bearer JWTs protect private API routes. See the [authentication guide](docs/authentication.md) for credentials, cookie and CSRF behavior, and Postman examples.
 
 ## Run locally with Maven
 
-Install a JDK 21, Maven 3.9+, and a running PostgreSQL instance. Create an empty database and a role with permission to create objects in its application schema. Use that database name, role, and password in the following commands.
+Install a JDK 21, Maven 3.9+, and a running PostgreSQL instance. Create an empty database and a role with permission to create objects in its application schema. Generate the required JWT signing key using the [authentication setup](docs/authentication.md#configuration). Use your database name, role, and password in the following commands.
 
 PowerShell
 
@@ -50,7 +50,7 @@ Set `DB_HOST` and `DB_PORT` if your database uses a different address. The API l
 
 ## Run with Docker Compose
 
-Install Docker with Compose and start the Docker engine. From the project directory, copy `.env.example` to `.env` using `Copy-Item .env.example .env` in PowerShell or `cp .env.example .env` in a Unix shell. Replace the database placeholders in `.env`, then run the following commands.
+Install Docker with Compose and start the Docker engine. From the project directory, copy `.env.example` to `.env` using `Copy-Item .env.example .env` in PowerShell or `cp .env.example .env` in a Unix shell. Replace the database placeholders and set `JWT_SECRET` in `.env` using the [authentication setup](docs/authentication.md#configuration), then run the following commands.
 
 ```sh
 docker compose config --quiet
@@ -73,6 +73,7 @@ The backend starts after PostgreSQL passes its health check. The backend is publ
 | `DB_USER` | Database role | Required |
 | `DB_PASSWORD` | Database password | Required |
 | `DB_POOL_MAX_SIZE` | Maximum HikariCP connections | `10` |
+| `JWT_SECRET` | Base64-encoded JWT signing key containing at least 32 random bytes | Required for the backend |
 | `CORS_ALLOWED_ORIGINS` | Comma-separated frontend origins including the scheme and port where applicable | `http://localhost:3000` in development and Compose, empty for direct runs using `prod` or the default profile |
 
 Compose reads `.env` for interpolation. For a direct Maven or JAR run, supply variables through the shell or your process manager. For deployment, run the image with the `prod` profile, inject credentials through your deployment environment, and configure the public frontend origins.
@@ -85,6 +86,12 @@ Compose reads `.env` for interpolation. For a direct Maven or JAR run, supply va
 | `GET /actuator/health` | Reports aggregate application health |
 | `GET /actuator/health/liveness` | Reports process liveness |
 | `GET /actuator/health/readiness` | Reports readiness, including database connectivity |
+| `GET /api/v1/auth/csrf` | Obtains a CSRF token for cookie-authenticated POST requests |
+| `POST /api/v1/auth/register` | Registers a user with the default role |
+| `POST /api/v1/auth/login` | Authenticates and starts a session |
+| `POST /api/v1/auth/refresh` | Rotates the refresh token and issues a new access JWT |
+| `POST /api/v1/auth/logout` | Revokes the presented refresh token |
+| `GET /api/v1/users/me` | Returns the authenticated user's profile |
 
 ```sh
 curl -fsS http://localhost:8080/api/v1/health
@@ -100,6 +107,6 @@ mvn test
 mvn clean verify
 ```
 
-The JUnit 5 suite starts the application programmatically with Spring Boot Test and an isolated in-memory database and exercises health, request validation, security, and CORS. It runs without Docker or PostgreSQL credentials. Run the Compose stack and check the readiness endpoint to verify the connection to PostgreSQL.
+The JUnit 5 suite starts the application programmatically with Spring Boot Test and an isolated in-memory database and exercises health, request validation, security, CORS, and the JWT and refresh-token lifecycle. It runs without Docker or PostgreSQL credentials. Run the Compose stack and check the readiness endpoint to verify the connection to PostgreSQL.
 
 The executable JAR is `target/s7hab-backend.jar`. With the same environment variables used for Maven, run it with `java -jar target/s7hab-backend.jar`.
