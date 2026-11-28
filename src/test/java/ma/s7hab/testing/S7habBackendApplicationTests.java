@@ -1,15 +1,29 @@
 package ma.s7hab.testing;
 
 import java.math.BigDecimal;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.SecureRandom;
+import java.time.Instant;
 import java.time.LocalDate;
+import java.time.OffsetDateTime;
 import java.util.Arrays;
+import java.util.Base64;
+import java.util.List;
+import java.util.Locale;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.Callable;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
 import java.util.stream.Collectors;
 
+import javax.crypto.spec.SecretKeySpec;
+
 import jakarta.persistence.EntityManager;
 import jakarta.persistence.EntityManagerFactory;
+import jakarta.servlet.http.Cookie;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotBlank;
 import ma.s7hab.backend.S7habBackendApplication;
@@ -17,6 +31,7 @@ import ma.s7hab.backend.listing.Listing;
 import ma.s7hab.backend.listing.ListingImage;
 import ma.s7hab.backend.user.Role;
 import ma.s7hab.backend.user.User;
+import ma.s7hab.backend.user.UserRepository;
 import ma.s7hab.backend.verification.VerificationDocument;
 import org.flywaydb.core.Flyway;
 import org.flywaydb.core.api.MigrationState;
@@ -31,7 +46,17 @@ import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.mock.web.MockCookie;
+import org.springframework.mock.web.MockHttpServletResponse;
+import org.springframework.security.crypto.password.PasswordEncoder;
+import org.springframework.security.oauth2.jose.jws.MacAlgorithm;
+import org.springframework.security.oauth2.jwt.JwsHeader;
+import org.springframework.security.oauth2.jwt.JwtClaimsSet;
+import org.springframework.security.oauth2.jwt.JwtEncoder;
+import org.springframework.security.oauth2.jwt.JwtEncoderParameters;
+import org.springframework.security.oauth2.jwt.NimbusJwtEncoder;
 import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -42,6 +67,7 @@ import tools.jackson.databind.json.JsonMapper;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -51,11 +77,14 @@ import static org.springframework.security.test.web.servlet.setup.SecurityMockMv
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.options;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.content;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 class S7habBackendApplicationTests {
+
+    private static final String PASSWORD = "a-good-test-password";
 
     private static ConfigurableApplicationContext context;
     private static MockMvc mvc;
@@ -66,6 +95,8 @@ class S7habBackendApplicationTests {
         context = new SpringApplicationBuilder(S7habBackendApplication.class, TestController.class)
                 .initializers(application -> TestPropertyValues.of(
                         "server.port=0",
+                        "app.auth.jwt-secret=" + Base64.getEncoder()
+                                .encodeToString(new SecureRandom().generateSeed(32)),
                         "spring.datasource.url=" + System.getenv().getOrDefault("S7HAB_TEST_DB_URL", "jdbc:h2:mem:s7hab"),
                         "spring.datasource.username=" + System.getenv().getOrDefault("S7HAB_TEST_DB_USER", "sa"),
                         "spring.datasource.password=" + System.getenv().getOrDefault("S7HAB_TEST_DB_PASSWORD", ""),
@@ -108,10 +139,10 @@ class S7habBackendApplicationTests {
     }
 
     @Test
-    void anonymousRequestsReceiveJsonWithoutAnAuthenticationChallengeOrSession() throws Exception {
+    void anonymousRequestsReceiveJsonWithABearerChallengeAndWithoutSession() throws Exception {
         mvc.perform(get("/api/v1/test-resource"))
                 .andExpect(status().isUnauthorized())
-                .andExpect(header().doesNotExist(HttpHeaders.WWW_AUTHENTICATE))
+                .andExpect(header().string(HttpHeaders.WWW_AUTHENTICATE, "Bearer"))
                 .andExpect(header().doesNotExist(HttpHeaders.LOCATION))
                 .andExpect(jsonPath("$.status").value(401))
                 .andExpect(jsonPath("$.path").value("/api/v1/test-resource"))
@@ -171,14 +202,14 @@ class S7habBackendApplicationTests {
                 .filter(migration -> migration.getState() == MigrationState.SUCCESS)
                 .map(migration -> migration.getVersion().getVersion())
                 .collect(Collectors.toSet());
-        assertTrue(appliedVersions.containsAll(Set.of("1", "2")));
+        assertTrue(appliedVersions.containsAll(Set.of("1", "2", "3", "4")));
     }
 
     @Test
     void allEntitiesAndRelationshipsRoundTrip() {
         inTransaction(entityManager -> {
-            Role member = new Role("MEMBER");
-            Role moderator = new Role("MODERATOR");
+            Role member = new Role("TEST_MEMBER");
+            Role moderator = new Role("TEST_MODERATOR");
             User user = new User("Samira", "Amrani", "  SAMIRA@example.test ", "test-hash", null, User.Gender.WOMAN);
             entityManager.persist(member);
             entityManager.persist(moderator);
@@ -199,7 +230,7 @@ class S7habBackendApplicationTests {
 
             User savedUser = entityManager.find(User.class, user.getId());
             assertEquals("samira@example.test", savedUser.getEmail());
-            assertEquals(Set.of("MEMBER", "MODERATOR"),
+            assertEquals(Set.of("TEST_MEMBER", "TEST_MODERATOR"),
                     savedUser.getRoles().stream().map(Role::getName).collect(Collectors.toSet()));
             assertNotNull(savedUser.getCreatedAt());
             assertNotNull(savedUser.getUpdatedAt());
@@ -254,6 +285,263 @@ class S7habBackendApplicationTests {
                 """, UUID.randomUUID(), missing));
     }
 
+    @Test
+    void registrationValidatesAndStoresOnlyABcryptHashAndTheDefaultRole() throws Exception {
+        mvc.perform(post("/api/v1/auth/register").contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"firstName":"Leila","lastName":"Amrani","email":"bad","password":"short"}
+                                """))
+                .andExpect(status().isBadRequest());
+
+        String email = uniqueEmail();
+        register(email.toUpperCase(Locale.ROOT));
+        User user = context.getBean(UserRepository.class).findByEmail(email).orElseThrow();
+        assertNotEquals(PASSWORD, user.getPasswordHash());
+        assertTrue(context.getBean(PasswordEncoder.class).matches(PASSWORD, user.getPasswordHash()));
+
+        mvc.perform(apiLogin(email, PASSWORD, csrfTokens()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.refreshToken").doesNotExist())
+                .andExpect(jsonPath("$.tokenType").value("Bearer"));
+        String access = login(email, csrfTokens()).access();
+        mvc.perform(get("/api/v1/users/me").header(HttpHeaders.AUTHORIZATION, "Bearer " + access))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.id").value(user.getId().toString()))
+                .andExpect(jsonPath("$.email").value(email))
+                .andExpect(jsonPath("$.roles.length()").value(1))
+                .andExpect(jsonPath("$.roles[0]").value("USER"))
+                .andExpect(jsonPath("$.passwordHash").doesNotExist());
+    }
+
+    @Test
+    void duplicateRegistrationDoesNotChangeTheAccountOrRevealIt() throws Exception {
+        String email = uniqueEmail();
+        register(email);
+        UserRepository users = context.getBean(UserRepository.class);
+        User initial = users.findByEmail(email).orElseThrow();
+        mvc.perform(post("/api/v1/auth/register").contentType(MediaType.APPLICATION_JSON)
+                        .content(registrationJson(email.toUpperCase(Locale.ROOT), "AnotherPassword123")))
+                .andExpect(status().isNoContent())
+                .andExpect(content().string(""));
+        User after = users.findByEmail(email).orElseThrow();
+        assertEquals(initial.getId(), after.getId());
+        assertEquals(initial.getPasswordHash(), after.getPasswordHash());
+    }
+
+    @Test
+    void invalidLoginIsGenericAndRepeatedAttemptsAreLimited() throws Exception {
+        String existing = uniqueEmail();
+        register(existing);
+        String missing = uniqueEmail();
+        CsrfCredentials csrf = csrfTokens();
+        for (String email : List.of(existing, missing)) {
+            mvc.perform(apiLogin(email, "invalid-password", csrf))
+                    .andExpect(status().isUnauthorized())
+                    .andExpect(jsonPath("$.message").value("Invalid email or password."));
+        }
+        for (int attempt = 0; attempt < 4; attempt++) {
+            mvc.perform(apiLogin(missing, "invalid-password", csrf)).andExpect(status().isUnauthorized());
+        }
+        mvc.perform(apiLogin(missing, "invalid-password", csrf)).andExpect(status().isTooManyRequests());
+    }
+
+    @Test
+    void anonymousProtectedRouteIsRejectedAndCookieEndpointsRequireCsrf() throws Exception {
+        mvc.perform(get("/api/v1/users/me")).andExpect(status().isUnauthorized());
+        mvc.perform(post("/api/v1/auth/login").contentType(MediaType.APPLICATION_JSON)
+                        .content(loginJson(uniqueEmail(), PASSWORD)))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.status").value(403));
+        mvc.perform(post("/api/v1/auth/refresh")).andExpect(status().isForbidden());
+        mvc.perform(post("/api/v1/auth/logout")).andExpect(status().isForbidden());
+
+        mvc.perform(options("/api/v1/auth/refresh")
+                        .header(HttpHeaders.ORIGIN, "http://localhost:3000")
+                        .header(HttpHeaders.ACCESS_CONTROL_REQUEST_METHOD, "POST")
+                        .header(HttpHeaders.ACCESS_CONTROL_REQUEST_HEADERS, "X-CSRF-TOKEN"))
+                .andExpect(status().isOk())
+                .andExpect(header().string(HttpHeaders.ACCESS_CONTROL_ALLOW_CREDENTIALS, "true"));
+    }
+
+    @Test
+    void expiredWronglySignedAndWrongAudienceTokensAreRejected() throws Exception {
+        Instant now = Instant.now();
+        JwtEncoder trusted = context.getBean(JwtEncoder.class);
+        byte[] otherKey = new SecureRandom().generateSeed(32);
+        JwtEncoder untrusted = NimbusJwtEncoder.withSecretKey(new SecretKeySpec(otherKey, "HmacSHA256"))
+                .algorithm(MacAlgorithm.HS256).build();
+        for (String invalid : List.of(
+                "malformed",
+                signedToken(trusted, "s7hab-api", now.minusSeconds(60), now.minusSeconds(5)),
+                signedToken(untrusted, "s7hab-api", now, now.plusSeconds(60)),
+                signedToken(trusted, "another-audience", now, now.plusSeconds(60)))) {
+            mvc.perform(get("/api/v1/test-resource").header(HttpHeaders.AUTHORIZATION, "Bearer " + invalid))
+                    .andExpect(status().isUnauthorized())
+                    .andExpect(jsonPath("$.status").value(401));
+        }
+    }
+
+    @Test
+    void refreshRotatesAndLogoutRevokesTheReplacement() throws Exception {
+        String email = uniqueEmail();
+        register(email);
+        CsrfCredentials csrf = csrfTokens();
+        LoginSession initial = login(email, csrf);
+        JdbcTemplate jdbc = context.getBean(JdbcTemplate.class);
+        String storedHash = jdbc.queryForObject("""
+                SELECT t.token_hash FROM refresh_tokens t JOIN users u ON t.user_id = u.id WHERE u.email = ?
+                """, String.class, email);
+        assertEquals(refreshHash(initial.refresh().getValue()), storedHash);
+        assertNotEquals(initial.refresh().getValue(), storedHash);
+
+        LoginSession next = readSession(mvc.perform(withCsrf("/refresh", csrf).cookie(initial.refresh()))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.refreshToken").doesNotExist()).andReturn().getResponse());
+        assertNotEquals(initial.access(), next.access());
+        assertNotEquals(initial.refresh().getValue(), next.refresh().getValue());
+
+        mvc.perform(withCsrf("/refresh", csrf).cookie(initial.refresh())).andExpect(status().isUnauthorized());
+        var loggedOut = mvc.perform(withCsrf("/logout", csrf).cookie(next.refresh()))
+                .andExpect(status().isNoContent()).andReturn().getResponse();
+        assertEquals(0, MockCookie.parse(loggedOut.getHeader(HttpHeaders.SET_COOKIE)).getMaxAge());
+        mvc.perform(withCsrf("/refresh", csrf).cookie(next.refresh())).andExpect(status().isUnauthorized());
+    }
+
+    @Test
+    void expiredRefreshTokenIsRejected() throws Exception {
+        String email = uniqueEmail();
+        register(email);
+        CsrfCredentials csrf = csrfTokens();
+        LoginSession session = login(email, csrf);
+        JdbcTemplate jdbc = context.getBean(JdbcTemplate.class);
+        var now = OffsetDateTime.now();
+        assertEquals(1, jdbc.update("UPDATE refresh_tokens SET created_at = ?, expires_at = ? WHERE token_hash = ?",
+                now.minusDays(2), now.minusDays(1), refreshHash(session.refresh().getValue())));
+        mvc.perform(withCsrf("/refresh", csrf).cookie(session.refresh())).andExpect(status().isUnauthorized());
+    }
+
+    @Test
+    void concurrentRefreshRequestsCanOnlyConsumeATokenOnce() throws Exception {
+        String email = uniqueEmail();
+        register(email);
+        CsrfCredentials csrf = csrfTokens();
+        LoginSession first = login(email, csrf);
+        Callable<Integer> refresh = () -> mvc.perform(withCsrf("/refresh", csrf).cookie(first.refresh()))
+                .andReturn().getResponse().getStatus();
+        try (var executor = Executors.newFixedThreadPool(2)) {
+            var results = executor.invokeAll(List.of(refresh, refresh), 15, TimeUnit.SECONDS);
+            assertEquals(Set.of(200, 401), Set.copyOf(List.of(results.get(0).get(), results.get(1).get())));
+        }
+        JdbcTemplate jdbc = context.getBean(JdbcTemplate.class);
+        assertEquals(1, jdbc.queryForObject("""
+                SELECT COUNT(*) FROM refresh_tokens t JOIN users u ON t.user_id = u.id
+                WHERE u.email = ? AND t.revoked_at IS NULL
+                """, Integer.class, email));
+    }
+
+    @Test
+    void signedRolesControlAdminAndModerationRoutes() throws Exception {
+        String email = uniqueEmail();
+        register(email);
+        CsrfCredentials csrf = csrfTokens();
+        String ordinary = login(email, csrf).access();
+        mvc.perform(get("/api/v1/admin/test-resource").header(HttpHeaders.AUTHORIZATION, "Bearer " + ordinary))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.status").value(403));
+        grantRole(email, "MODERATOR");
+        String moderator = login(email, csrf).access();
+        mvc.perform(get("/api/v1/moderation/test-resource").header(HttpHeaders.AUTHORIZATION, "Bearer " + moderator))
+                .andExpect(status().isOk());
+        mvc.perform(get("/api/v1/admin/test-resource").header(HttpHeaders.AUTHORIZATION, "Bearer " + moderator))
+                .andExpect(status().isForbidden());
+        grantRole(email, "ADMIN");
+        String admin = login(email, csrf).access();
+        mvc.perform(get("/api/v1/admin/test-resource").header(HttpHeaders.AUTHORIZATION, "Bearer " + admin))
+                .andExpect(status().isOk());
+    }
+
+    private static void grantRole(String email, String role) {
+        JdbcTemplate jdbc = context.getBean(JdbcTemplate.class);
+        assertEquals(1, jdbc.update("""
+                INSERT INTO user_roles (user_id, role_id)
+                SELECT u.id, r.id FROM users u CROSS JOIN roles r WHERE u.email = ? AND r.name = ?
+                """, email, role));
+    }
+
+    private static String signedToken(JwtEncoder encoder, String audience, Instant issued, Instant expires) {
+        var claims = JwtClaimsSet.builder().issuer("s7hab-ma").audience(List.of(audience))
+                .subject(UUID.randomUUID().toString()).issuedAt(issued).expiresAt(expires).build();
+        return encoder.encode(JwtEncoderParameters.from(JwsHeader.with(MacAlgorithm.HS256).build(), claims))
+                .getTokenValue();
+    }
+
+    private static String refreshHash(String token) throws Exception {
+        return Base64.getUrlEncoder().withoutPadding().encodeToString(
+                MessageDigest.getInstance("SHA-256").digest(token.getBytes(StandardCharsets.US_ASCII)));
+    }
+
+    private static String uniqueEmail() {
+        return UUID.randomUUID() + "@example.test";
+    }
+
+    private static void register(String email) throws Exception {
+        mvc.perform(post("/api/v1/auth/register").contentType(MediaType.APPLICATION_JSON)
+                        .content(registrationJson(email, PASSWORD)))
+                .andExpect(status().isNoContent()).andExpect(content().string(""));
+    }
+
+    private static String registrationJson(String email, String password) {
+        return """
+                {"firstName":"Leila","lastName":"Amrani","email":"%s","password":"%s"}
+                """.formatted(email, password);
+    }
+
+    private static String loginJson(String email, String password) {
+        return """
+                {"email":"%s","password":"%s"}
+                """.formatted(email, password);
+    }
+
+    private static CsrfCredentials csrfTokens() throws Exception {
+        var response = mvc.perform(get("/api/v1/auth/csrf").secure(true))
+                .andExpect(status().isOk()).andReturn().getResponse();
+        var json = context.getBean(JsonMapper.class).readTree(response.getContentAsString());
+        var cookie = MockCookie.parse(response.getHeader(HttpHeaders.SET_COOKIE));
+        assertEquals("__Host-s7hab-csrf", cookie.getName());
+        assertTrue(cookie.getSecure() && cookie.isHttpOnly());
+        return new CsrfCredentials(json.get("headerName").asString(), json.get("token").asString(), cookie);
+    }
+
+    private static MockHttpServletRequestBuilder withCsrf(String path, CsrfCredentials csrf) {
+        return post("/api/v1/auth" + path).secure(true)
+                .header(csrf.header(), csrf.token()).cookie(csrf.cookie());
+    }
+
+    private static MockHttpServletRequestBuilder apiLogin(String email, String password, CsrfCredentials csrf) {
+        return withCsrf("/login", csrf).contentType(MediaType.APPLICATION_JSON).content(loginJson(email, password));
+    }
+
+    private static LoginSession login(String email, CsrfCredentials csrf) throws Exception {
+        return readSession(mvc.perform(apiLogin(email, PASSWORD, csrf)).andExpect(status().isOk())
+                .andReturn().getResponse());
+    }
+
+    private static LoginSession readSession(MockHttpServletResponse response) throws Exception {
+        var cookie = MockCookie.parse(response.getHeader(HttpHeaders.SET_COOKIE));
+        assertEquals("__Host-s7hab-refresh", cookie.getName());
+        assertEquals("/", cookie.getPath());
+        assertEquals("Strict", cookie.getSameSite());
+        assertTrue(cookie.getSecure() && cookie.isHttpOnly());
+        assertTrue(cookie.getMaxAge() > 0);
+        var json = context.getBean(JsonMapper.class).readTree(response.getContentAsString());
+        return new LoginSession(json.get("accessToken").asString(), cookie);
+    }
+
+    private record CsrfCredentials(String header, String token, Cookie cookie) {
+    }
+
+    private record LoginSession(String access, Cookie refresh) {
+    }
+
     private static void inTransaction(Consumer<EntityManager> test) {
         EntityManagerFactory factory = context.getBean(EntityManagerFactory.class);
         try (EntityManager entityManager = factory.createEntityManager()) {
@@ -272,7 +560,7 @@ class S7habBackendApplicationTests {
     @RestController
     static class TestController {
 
-        @GetMapping("/api/v1/test-resource")
+        @GetMapping({"/api/v1/test-resource", "/api/v1/admin/test-resource", "/api/v1/moderation/test-resource"})
         String read() {
             return "ok";
         }
