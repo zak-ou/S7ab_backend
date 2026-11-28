@@ -228,7 +228,7 @@ class S7habBackendApplicationTests {
                 .filter(migration -> migration.getState() == MigrationState.SUCCESS)
                 .map(migration -> migration.getVersion().getVersion())
                 .collect(Collectors.toSet());
-        assertTrue(appliedVersions.containsAll(Set.of("1", "2", "3", "4", "5", "6", "7", "8", "9")));
+        assertTrue(appliedVersions.containsAll(Set.of("1", "2", "3", "4", "5", "6", "7", "8", "9", "10")));
     }
 
     @Test
@@ -1496,6 +1496,243 @@ class S7habBackendApplicationTests {
         return patch("/api/v1/admin/verifications/{id}/reject", id).header(HttpHeaders.AUTHORIZATION, admin.bearer())
                 .contentType(MediaType.APPLICATION_JSON)
                 .content(context.getBean(JsonMapper.class).createObjectNode().put("reason", reason).toString());
+    }
+
+    @Test
+    void roommateExperienceRequiresBothParticipantsToAcceptAndComplete() throws Exception {
+        TestIdentity first = testIdentity();
+        TestIdentity second = testIdentity();
+        TestIdentity outsider = testIdentity();
+        UUID listing = createListing(second, "OFFER", "Rabat", "1500");
+        setListingStatus(second, listing, "ACTIVE").andExpect(status().isOk());
+        UUID experience = responseId(mvc.perform(proposeExperience(first, second.id(), listing,
+                        LocalDate.parse("2025-01-01"), LocalDate.parse("2025-02-01")))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.listingId").value(listing.toString()))
+                .andExpect(jsonPath("$.status").value("PENDING_CONFIRMATION")).andReturn().getResponse());
+        mvc.perform(get("/api/v1/roommate-experiences").header(HttpHeaders.AUTHORIZATION, second.bearer()))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.items[0].id").value(experience.toString()));
+        mvc.perform(experienceAction(outsider, experience, "confirm")).andExpect(status().isNotFound());
+        mvc.perform(experienceAction(first, experience, "confirm")).andExpect(status().isOk())
+                .andExpect(jsonPath("$.status").value("PENDING_CONFIRMATION"));
+        mvc.perform(experienceAction(first, experience, "complete")).andExpect(status().isConflict());
+        mvc.perform(experienceAction(second, experience, "confirm")).andExpect(status().isOk())
+                .andExpect(jsonPath("$.status").value("CONFIRMED"))
+                .andExpect(jsonPath("$.firstConfirmedAt").isNotEmpty())
+                .andExpect(jsonPath("$.secondConfirmedAt").isNotEmpty());
+        mvc.perform(experienceAction(first, experience, "complete")).andExpect(status().isOk())
+                .andExpect(jsonPath("$.status").value("CONFIRMED"));
+        mvc.perform(submitReview(first, second.id(), experience, "5", "Still ineligible"))
+                .andExpect(status().isConflict());
+        mvc.perform(experienceAction(second, experience, "complete")).andExpect(status().isOk())
+                .andExpect(jsonPath("$.status").value("COMPLETED"))
+                .andExpect(jsonPath("$.firstCompletedAt").isNotEmpty())
+                .andExpect(jsonPath("$.secondCompletedAt").isNotEmpty());
+        mvc.perform(experienceAction(first, experience, "cancel")).andExpect(status().isConflict());
+        mvc.perform(delete("/api/v1/listings/{id}", listing).header(HttpHeaders.AUTHORIZATION, second.bearer()))
+                .andExpect(status().isNoContent());
+        mvc.perform(get("/api/v1/roommate-experiences/{id}", experience).header(HttpHeaders.AUTHORIZATION, first.bearer()))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.listingId").doesNotExist());
+    }
+
+    @Test
+    void conversationAloneSelfReviewsAndDuplicateReviewsAreRejected() throws Exception {
+        TestIdentity author = testIdentity();
+        TestIdentity target = testIdentity();
+        TestIdentity outsider = testIdentity();
+        UUID conversation = createMessagingFixture(author, target);
+        mvc.perform(sendMessage(author, conversation, "We are only exchanging messages.")).andExpect(status().isCreated());
+        mvc.perform(submitReview(author, target.id(), conversation, "5", "Not an experience"))
+                .andExpect(status().isNotFound());
+
+        UUID experience = completedExperience(author, target);
+        mvc.perform(submitReview(author, author.id(), experience, "5", "Self review"))
+                .andExpect(status().isBadRequest());
+        mvc.perform(submitReview(author, outsider.id(), experience, "5", "Wrong participant"))
+                .andExpect(status().isConflict());
+        mvc.perform(submitReview(outsider, target.id(), experience, "5", "Not a participant"))
+                .andExpect(status().isNotFound());
+        for (String invalid : List.of("0", "6", "3.5", "null")) {
+            mvc.perform(submitReview(author, target.id(), experience, invalid, "Invalid rating"))
+                    .andExpect(status().isBadRequest());
+        }
+        mvc.perform(submitReview(author, target.id(), experience, "5", "Respectful roommate"))
+                .andExpect(status().isCreated()).andExpect(jsonPath("$.status").value("PENDING"));
+        mvc.perform(submitReview(author, target.id(), experience, "4", "Duplicate"))
+                .andExpect(status().isConflict());
+        mvc.perform(submitReview(target, author.id(), experience, "4", "Independent reciprocal review"))
+                .andExpect(status().isCreated());
+    }
+
+    @Test
+    void futureAndCancelledExperiencesCannotBecomeEligible() throws Exception {
+        TestIdentity first = testIdentity();
+        TestIdentity second = testIdentity();
+        LocalDate future = LocalDate.now(java.time.Clock.systemUTC()).plusDays(30);
+        UUID id = responseId(mvc.perform(proposeExperience(first, second.id(), null, future, future.plusDays(14)))
+                .andExpect(status().isCreated()).andReturn().getResponse());
+        mvc.perform(proposeExperience(second, first.id(), null, future.plusDays(1), future.plusDays(2)))
+                .andExpect(status().isConflict());
+        mvc.perform(experienceAction(second, id, "confirm")).andExpect(status().isOk());
+        mvc.perform(experienceAction(first, id, "complete")).andExpect(status().isConflict());
+        mvc.perform(experienceAction(second, id, "cancel")).andExpect(status().isOk())
+                .andExpect(jsonPath("$.status").value("CANCELLED"));
+        mvc.perform(experienceAction(first, id, "confirm")).andExpect(status().isConflict());
+        mvc.perform(submitReview(first, second.id(), id, "4", "Ineligible")).andExpect(status().isConflict());
+    }
+
+    @Test
+    void reviewEditsAreAuthorOnlyAndPublishedEditsReturnToModeration() throws Exception {
+        TestIdentity author = testIdentity();
+        TestIdentity target = testIdentity();
+        TestIdentity admin = verificationAdmin();
+        UUID review = createPendingReview(author, target, "5");
+        mvc.perform(editReview(target, review, "{\"comment\":\"Someone else's review\"}")).andExpect(status().isNotFound());
+        mvc.perform(editReview(author, review, "{\"status\":\"PUBLISHED\"}")).andExpect(status().isBadRequest());
+        mvc.perform(editReview(author, review, "{\"rating\":4}"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.rating").value(4));
+        mvc.perform(moderateReview(admin, review, "PUBLISHED")).andExpect(status().isOk());
+        mvc.perform(editReview(author, review, "{\"rating\":4}"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.status").value("PUBLISHED"));
+        mvc.perform(editReview(author, review, "{\"comment\":null}"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.status").value("PENDING"))
+                .andExpect(jsonPath("$.comment").doesNotExist());
+        mvc.perform(get("/api/v1/users/{id}/reviews", target.id()))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.summary.totalPublishedReviews").value(0));
+        mvc.perform(get("/api/v1/users/me/reviews").header(HttpHeaders.AUTHORIZATION, author.bearer()))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.items[0].id").value(review.toString()));
+        mvc.perform(get("/api/v1/users/me/reviews")).andExpect(status().isUnauthorized());
+    }
+
+    @Test
+    void publicReviewSummaryAggregatesOnlyPublishedRatingsAcrossPages() throws Exception {
+        TestIdentity target = testIdentity();
+        TestIdentity admin = verificationAdmin();
+        UUID five = createPendingReview(testIdentity(), target, "5");
+        UUID two = createPendingReview(testIdentity(), target, "2");
+        UUID one = createPendingReview(testIdentity(), target, "1");
+        createPendingReview(testIdentity(), target, "4");
+        mvc.perform(moderateReview(admin, five, "PUBLISHED")).andExpect(status().isOk());
+        mvc.perform(moderateReview(admin, two, "PUBLISHED")).andExpect(status().isOk());
+        mvc.perform(moderateReview(admin, one, "HIDDEN")).andExpect(status().isOk());
+        mvc.perform(get("/api/v1/users/{id}/reviews", target.id()).param("size", "1"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.reviews.totalElements").value(2))
+                .andExpect(jsonPath("$.reviews.items.length()").value(1))
+                .andExpect(jsonPath("$.reviews.items[0].experienceId").doesNotExist())
+                .andExpect(jsonPath("$.reviews.items[0].reviewerId").doesNotExist())
+                .andExpect(jsonPath("$.summary.averageRating").value(3.5))
+                .andExpect(jsonPath("$.summary.totalPublishedReviews").value(2))
+                .andExpect(jsonPath("$.summary.distribution['1']").value(0))
+                .andExpect(jsonPath("$.summary.distribution['2']").value(1))
+                .andExpect(jsonPath("$.summary.distribution['3']").value(0))
+                .andExpect(jsonPath("$.summary.distribution['4']").value(0))
+                .andExpect(jsonPath("$.summary.distribution['5']").value(1));
+    }
+
+    @Test
+    void reportsAreAdminOnlyAndHidingRecordsTheDecisionAndResolvesReports() throws Exception {
+        TestIdentity author = testIdentity();
+        TestIdentity target = testIdentity();
+        TestIdentity admin = verificationAdmin();
+        UUID review = createPendingReview(author, target, "5");
+        mvc.perform(moderateReview(target, review, "PUBLISHED")).andExpect(status().isForbidden());
+        mvc.perform(get("/api/v1/admin/reviews").param("status", "PENDING")
+                        .header(HttpHeaders.AUTHORIZATION, admin.bearer()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.items[?(@.id=='" + review + "')].status").value(
+                        org.hamcrest.Matchers.contains("PENDING")));
+        mvc.perform(moderateReview(admin, review, "PUBLISHED")).andExpect(status().isOk());
+
+        String payload = "{\"reason\":\"HARASSMENT\",\"details\":\"Inappropriate content\"}";
+        mvc.perform(post("/api/v1/reviews/{id}/report", review).header(HttpHeaders.AUTHORIZATION, target.bearer())
+                        .contentType(MediaType.APPLICATION_JSON).content(payload))
+                .andExpect(status().isCreated()).andExpect(jsonPath("$.status").value("OPEN"));
+        mvc.perform(post("/api/v1/reviews/{id}/report", review).header(HttpHeaders.AUTHORIZATION, target.bearer())
+                        .contentType(MediaType.APPLICATION_JSON).content(payload))
+                .andExpect(status().isConflict());
+        mvc.perform(get("/api/v1/admin/reviews/reports").header(HttpHeaders.AUTHORIZATION, author.bearer()))
+                .andExpect(status().isForbidden());
+        mvc.perform(get("/api/v1/admin/reviews/reports").param("status", "OPEN")
+                        .header(HttpHeaders.AUTHORIZATION, admin.bearer()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.items[?(@.reviewId=='" + review + "')].reason").value(
+                        org.hamcrest.Matchers.contains("HARASSMENT")));
+        mvc.perform(moderateReview(admin, review, "PUBLISHED")).andExpect(status().isOk())
+                .andExpect(jsonPath("$.decision").value("PUBLISHED"))
+                .andExpect(jsonPath("$.resolvedReports").value(1));
+        mvc.perform(moderateReview(admin, review, "PUBLISHED")).andExpect(status().isConflict());
+        mvc.perform(get("/api/v1/users/{id}/reviews", target.id())).andExpect(status().isOk())
+                .andExpect(jsonPath("$.summary.totalPublishedReviews").value(1));
+
+        TestIdentity secondReporter = testIdentity();
+        mvc.perform(post("/api/v1/reviews/{id}/report", review).header(HttpHeaders.AUTHORIZATION, secondReporter.bearer())
+                        .contentType(MediaType.APPLICATION_JSON).content(payload))
+                .andExpect(status().isCreated());
+        UUID action = responseId(mvc.perform(moderateReview(admin, review, "HIDDEN")).andExpect(status().isOk())
+                .andExpect(jsonPath("$.previousStatus").value("PUBLISHED"))
+                .andExpect(jsonPath("$.decision").value("HIDDEN"))
+                .andExpect(jsonPath("$.administratorId").value(admin.id().toString()))
+                .andExpect(jsonPath("$.resolvedReports").value(1)).andReturn().getResponse());
+        assertEquals(action, context.getBean(JdbcTemplate.class).queryForObject(
+                "SELECT resolution_id FROM review_reports WHERE review_id = ? AND reporting_user_id = ?",
+                UUID.class, review, secondReporter.id()));
+        assertEquals(3, context.getBean(JdbcTemplate.class).queryForObject(
+                "SELECT COUNT(*) FROM review_moderation_actions WHERE review_id = ?", Integer.class, review));
+        mvc.perform(get("/api/v1/users/{id}/reviews", target.id())).andExpect(status().isOk())
+                .andExpect(jsonPath("$.reviews.items").isEmpty()).andExpect(jsonPath("$.summary.totalPublishedReviews").value(0));
+        mvc.perform(editReview(author, review, "{\"rating\":4}")).andExpect(status().isConflict());
+    }
+
+    private static UUID completedExperience(TestIdentity first, TestIdentity second) throws Exception {
+        UUID id = responseId(mvc.perform(proposeExperience(first, second.id(), null,
+                        LocalDate.parse("2025-01-01"), LocalDate.parse("2025-02-01")))
+                .andExpect(status().isCreated()).andReturn().getResponse());
+        mvc.perform(experienceAction(second, id, "confirm")).andExpect(status().isOk());
+        mvc.perform(experienceAction(first, id, "complete")).andExpect(status().isOk());
+        mvc.perform(experienceAction(second, id, "complete")).andExpect(status().isOk())
+                .andExpect(jsonPath("$.status").value("COMPLETED"));
+        return id;
+    }
+
+    private static UUID createPendingReview(TestIdentity author, TestIdentity target, String rating) throws Exception {
+        return responseId(mvc.perform(submitReview(author, target.id(), completedExperience(author, target), rating,
+                        "The experience is complete.")).andExpect(status().isCreated()).andReturn().getResponse());
+    }
+
+    private static MockHttpServletRequestBuilder proposeExperience(TestIdentity actor, UUID participant, UUID listing,
+                                                                   LocalDate start, LocalDate end) {
+        var json = context.getBean(JsonMapper.class).createObjectNode().put("participantId", participant.toString())
+                .put("startDate", start.toString()).put("endDate", end.toString());
+        if (listing != null) {
+            json.put("listingId", listing.toString());
+        }
+        return post("/api/v1/roommate-experiences").header(HttpHeaders.AUTHORIZATION, actor.bearer())
+                .contentType(MediaType.APPLICATION_JSON).content(json.toString());
+    }
+
+    private static MockHttpServletRequestBuilder experienceAction(TestIdentity actor, UUID id, String action) {
+        return patch("/api/v1/roommate-experiences/{id}/" + action, id).header(HttpHeaders.AUTHORIZATION, actor.bearer());
+    }
+
+    private static MockHttpServletRequestBuilder submitReview(TestIdentity actor, UUID target, UUID experience,
+                                                              String rating, String comment) {
+        var mapper = context.getBean(JsonMapper.class);
+        var payload = mapper.createObjectNode().put("experienceId", experience.toString()).put("comment", comment);
+        payload.set("rating", mapper.readTree(rating));
+        return post("/api/v1/users/{id}/reviews", target).header(HttpHeaders.AUTHORIZATION, actor.bearer())
+                .contentType(MediaType.APPLICATION_JSON).content(payload.toString());
+    }
+
+    private static MockHttpServletRequestBuilder editReview(TestIdentity actor, UUID id, String payload) {
+        return patch("/api/v1/reviews/{id}", id).header(HttpHeaders.AUTHORIZATION, actor.bearer())
+                .contentType(MediaType.APPLICATION_JSON).content(payload);
+    }
+
+    private static MockHttpServletRequestBuilder moderateReview(TestIdentity admin, UUID id, String status) {
+        var payload = context.getBean(JsonMapper.class).createObjectNode().put("status", status)
+                .put("reason", "Decision recorded after reading the review.");
+        return patch("/api/v1/admin/reviews/{id}/moderate", id).header(HttpHeaders.AUTHORIZATION, admin.bearer())
+                .contentType(MediaType.APPLICATION_JSON).content(payload.toString());
     }
 
     private static void inTransaction(Consumer<EntityManager> test) {

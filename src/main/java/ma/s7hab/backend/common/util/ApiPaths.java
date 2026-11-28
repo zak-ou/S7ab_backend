@@ -22,6 +22,12 @@ public final class ApiPaths {
     public static final String VERIFICATIONS = V1 + "/verifications";
     public static final String MY_VERIFICATIONS = VERIFICATIONS + "/me";
     public static final String ADMIN_VERIFICATIONS = V1 + "/admin/verifications";
+    public static final String EXPERIENCES = V1 + "/roommate-experiences";
+    public static final String EXPERIENCE = EXPERIENCES + "/{id}";
+    public static final String USER_REVIEWS = V1 + "/users/{id:[0-9a-fA-F-]{36}}/reviews";
+    public static final String MY_REVIEWS = V1 + "/users/me/reviews";
+    public static final String REVIEW = V1 + "/reviews/{id}";
+    public static final String ADMIN_REVIEWS = V1 + "/admin/reviews";
     public static final String HEALTH = V1 + "/health";
 
     private ApiPaths() {

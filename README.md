@@ -15,12 +15,13 @@ The backend is a modular monolith with one deployable application. All modules l
 | `auth`, `user` | Authentication, accounts, and profiles |
 | `listing`, `search`, `matching` | Shared accommodation listings, discovery, and roommate matching |
 | `verification`, `messaging` | User and listing verification, and conversations |
-| `payment`, `review` | Payments and reviews |
+| `review` | Roommate experiences, reviews, rating summaries, and moderation |
+| `payment` | Reserved payment module |
 | `common` | Shared API paths, health, security configuration, and error handling |
 
 The user, listing, and verification modules contain the initial JPA entities. Flyway applies versioned SQL migrations from `src/main/resources/db/migration` at startup and Hibernate validates the schema. See [the database design](docs/database-design.md) for relationships, constraints, indexes, and migration history.
 
-Security is stateless. Health routes and the reserved OpenAPI and Swagger UI paths allow anonymous GET and HEAD requests. CORS accepts the configured Next.js origins for `/api/v1/**`. Other routes require authentication and return HTTP 401 to anonymous clients. Bearer JWTs protect private API routes. See the [authentication guide](docs/authentication.md) for credentials, cookie and CSRF behavior, and Postman examples.
+Security is stateless. Anonymous clients can read health endpoints, public listings and their images, public profiles, published reviews, and the reserved OpenAPI and Swagger UI paths. The CSRF token endpoint is also public. CORS accepts the configured Next.js origins for `/api/v1/**`. Private routes return HTTP 401 to anonymous clients. Bearer JWTs protect private API routes. See the [authentication guide](docs/authentication.md) for credentials, cookie and CSRF behavior, and Postman examples.
 
 ## Run locally with Maven
 
@@ -109,8 +110,16 @@ Compose reads `.env` for interpolation. For a direct Maven or JAR run, supply va
 | `GET /api/v1/admin/verifications` | Lists requests for administrator review |
 | `GET /api/v1/admin/verifications/{id}/document` | Downloads a document as an administrator |
 | `PATCH /api/v1/admin/verifications/{id}/approve` · `PATCH /api/v1/admin/verifications/{id}/reject` | Records a final review decision |
+| `POST, GET /api/v1/roommate-experiences` | Proposes an experience or lists the caller's experiences |
+| `GET /api/v1/roommate-experiences/{id}` | Reads an experience as a participant |
+| `PATCH /api/v1/roommate-experiences/{id}/confirm` · `complete` · `cancel` | Records a participant's action |
+| `POST, GET /api/v1/users/{id}/reviews` | Submits a review or reads published reviews and rating summary |
+| `GET /api/v1/users/me/reviews` · `PATCH /api/v1/reviews/{id}` | Lists or edits the caller's authored reviews |
+| `POST /api/v1/reviews/{id}/report` | Reports a published review |
+| `GET /api/v1/admin/reviews` · `GET /api/v1/admin/reviews/reports` | Lists reviews and reports for moderation |
+| `PATCH /api/v1/admin/reviews/{id}/moderate` | Records a moderation decision |
 
-See the [user profile guide](docs/user-profile.md) for request examples, validation, and privacy rules. The [listing management guide](docs/listing-management.md) covers the listing and image routes and storage. The [search and matching guide](docs/search-and-matching.md) explains advanced filters, recommendation scores, and weights. The [messaging guide](docs/messaging.md) covers conversation access, unread messages, and REST examples. The [profile verification guide](docs/profile-verification.md) explains private storage, upload limits and the administrator workflow.
+See the [user profile guide](docs/user-profile.md) for request examples, validation, and privacy rules. The [listing management guide](docs/listing-management.md) covers the listing and image routes and storage. The [search and matching guide](docs/search-and-matching.md) explains advanced filters, recommendation scores, and weights. The [messaging guide](docs/messaging.md) covers conversation access, unread messages, and REST examples. The [profile verification guide](docs/profile-verification.md) explains private storage, upload limits and the administrator workflow. The [reviews and ratings guide](docs/reviews-and-ratings.md) covers experience consent, public ratings, reporting, and moderation.
 
 ```sh
 curl -fsS http://localhost:8080/api/v1/health
