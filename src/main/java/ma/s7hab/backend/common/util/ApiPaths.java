@@ -15,6 +15,10 @@ public final class ApiPaths {
     public static final String LISTING_IMAGES = LISTING + "/images";
     public static final String LISTING_IMAGE = LISTING_IMAGES + "/{imageId}";
     public static final String MY_LISTINGS = V1 + "/users/me/listings";
+    public static final String CONVERSATIONS = V1 + "/conversations";
+    public static final String CONVERSATION = CONVERSATIONS + "/{id}";
+    public static final String CONVERSATION_MESSAGES = CONVERSATION + "/messages";
+    public static final String MESSAGE = V1 + "/messages/{id}";
     public static final String HEALTH = V1 + "/health";
 
     private ApiPaths() {

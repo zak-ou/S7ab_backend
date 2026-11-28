@@ -98,8 +98,14 @@ Compose reads `.env` for interpolation. For a direct Maven or JAR run, supply va
 | `GET /api/v1/listings/search` | Searches active listings and supports owner-only status filters |
 | `GET /api/v1/users/me/recommendations` | Returns paginated recommendations for the caller |
 | `GET /api/v1/listings/{id}/compatibility` | Explains compatibility with a visible listing |
+| `POST /api/v1/conversations` | Opens or reuses a private listing conversation |
+| `GET /api/v1/conversations` | Lists the caller's conversations and unread counts |
+| `GET /api/v1/conversations/{id}` | Reads a conversation summary as a participant |
+| `GET, POST /api/v1/conversations/{id}/messages` | Reads history or sends a message |
+| `PATCH, DELETE /api/v1/messages/{id}` | Edits or logically deletes the caller's message |
+| `PATCH /api/v1/conversations/{id}/read` | Advances the caller's read watermark |
 
-See the [user profile guide](docs/user-profile.md) for request examples, validation, and privacy rules. The [listing management guide](docs/listing-management.md) covers the listing and image routes and storage. The [search and matching guide](docs/search-and-matching.md) explains advanced filters, recommendation scores, and weights.
+See the [user profile guide](docs/user-profile.md) for request examples, validation, and privacy rules. The [listing management guide](docs/listing-management.md) covers the listing and image routes and storage. The [search and matching guide](docs/search-and-matching.md) explains advanced filters, recommendation scores, and weights. The [messaging guide](docs/messaging.md) covers conversation access, unread messages, and REST examples.
 
 ```sh
 curl -fsS http://localhost:8080/api/v1/health

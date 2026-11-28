@@ -3,16 +3,19 @@ package ma.s7hab.backend.listing;
 import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.UUID;
 import java.util.stream.Collectors;
 
 import ma.s7hab.backend.user.User;
 import ma.s7hab.backend.user.UserRepository;
+import org.hibernate.exception.ConstraintViolationException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.core.io.Resource;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Pageable;
@@ -109,6 +112,17 @@ class ListingService {
         images.deleteAll(attached);
         images.flush();
         listings.delete(listing);
+        try {
+            listings.flush();
+        } catch (DataIntegrityViolationException conflict) {
+            if (conflict.getCause() instanceof ConstraintViolationException violation
+                    && violation.getConstraintName() != null
+                    && violation.getConstraintName().toUpperCase(Locale.ROOT).contains("FK_CONVERSATIONS_LISTING")) {
+                throw new ResponseStatusException(HttpStatus.CONFLICT,
+                        "An announcement with conversations cannot be deleted. Close the listing instead.");
+            }
+            throw conflict;
+        }
         removeAfterCommit(attached.stream().map(ListingImage::getStorageKey).toList());
     }
 

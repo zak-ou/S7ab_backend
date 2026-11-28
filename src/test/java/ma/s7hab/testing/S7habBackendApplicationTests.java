@@ -223,7 +223,7 @@ class S7habBackendApplicationTests {
                 .filter(migration -> migration.getState() == MigrationState.SUCCESS)
                 .map(migration -> migration.getVersion().getVersion())
                 .collect(Collectors.toSet());
-        assertTrue(appliedVersions.containsAll(Set.of("1", "2", "3", "4", "5", "6", "7")));
+        assertTrue(appliedVersions.containsAll(Set.of("1", "2", "3", "4", "5", "6", "7", "8")));
     }
 
     @Test
@@ -1115,6 +1115,218 @@ class S7habBackendApplicationTests {
 
     private static MockHttpServletRequestBuilder compatibility(TestIdentity user, UUID listing) {
         return get("/api/v1/listings/{id}/compatibility", listing).header(HttpHeaders.AUTHORIZATION, user.bearer());
+    }
+
+    @Test
+    void createsAndReusesAConversationInBothDirectionsAndProtectsListingHistory() throws Exception {
+        TestIdentity visitor = testIdentity();
+        TestIdentity owner = testIdentity();
+        TestIdentity stranger = testIdentity();
+        UUID listing = createListing(owner, "OFFER", "Rabat", "1800");
+
+        mvc.perform(startConversation(visitor, listing, null)).andExpect(status().isNotFound());
+        setListingStatus(owner, listing, "ACTIVE").andExpect(status().isOk());
+        mvc.perform(startConversation(owner, listing, null)).andExpect(status().isBadRequest());
+        mvc.perform(startConversation(visitor, listing, visitor.id())).andExpect(status().isBadRequest());
+        mvc.perform(startConversation(visitor, listing, stranger.id())).andExpect(status().isNotFound());
+        var created = mvc.perform(startConversation(visitor, listing, null))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.listing.id").value(listing.toString()))
+                .andExpect(jsonPath("$.listing.visible").value(true))
+                .andExpect(jsonPath("$.unreadCount").value(0))
+                .andExpect(jsonPath("$.lastMessage").doesNotExist())
+                .andExpect(jsonPath("$.otherParticipant.id").value(owner.id().toString()))
+                .andExpect(jsonPath("$.otherParticipant.firstName").value("Leila"))
+                .andExpect(jsonPath("$.otherParticipant.email").doesNotExist())
+                .andExpect(jsonPath("$.otherParticipant.phoneNumber").doesNotExist())
+                .andReturn().getResponse();
+        UUID conversation = responseId(created);
+        assertEquals("/api/v1/conversations/" + conversation, created.getHeader(HttpHeaders.LOCATION));
+        mvc.perform(startConversation(owner, listing, visitor.id())).andExpect(status().isOk())
+                .andExpect(jsonPath("$.id").value(conversation.toString()));
+        mvc.perform(startConversation(visitor, listing, owner.id())).andExpect(status().isOk())
+                .andExpect(jsonPath("$.id").value(conversation.toString()));
+        mvc.perform(delete("/api/v1/listings/{id}", listing).header(HttpHeaders.AUTHORIZATION, owner.bearer()))
+                .andExpect(status().isConflict()).andExpect(jsonPath("$.status").value(409));
+        setListingStatus(owner, listing, "PAUSED").andExpect(status().isOk());
+        mvc.perform(conversation(visitor, conversation)).andExpect(status().isOk())
+                .andExpect(jsonPath("$.listing.visible").value(false))
+                .andExpect(jsonPath("$.listing.title").doesNotExist());
+        mvc.perform(conversation(owner, conversation)).andExpect(status().isOk())
+                .andExpect(jsonPath("$.listing.status").value("PAUSED"));
+        mvc.perform(sendMessage(visitor, conversation, "Can we still talk?")).andExpect(status().isCreated());
+    }
+
+    @Test
+    void sendsAndPaginatesMessagesAndTracksTheReadWatermark() throws Exception {
+        TestIdentity visitor = testIdentity();
+        TestIdentity owner = testIdentity();
+        UUID conversation = createMessagingFixture(visitor, owner);
+        mvc.perform(readConversation(owner, conversation)).andExpect(status().isOk())
+                .andExpect(jsonPath("$.lastReadAt").isNotEmpty());
+        UUID first = responseId(mvc.perform(sendMessage(visitor, conversation, "First"))
+                .andExpect(status().isCreated()).andReturn().getResponse());
+        UUID second = responseId(mvc.perform(sendMessage(visitor, conversation, "Second"))
+                .andExpect(status().isCreated()).andReturn().getResponse());
+        UUID reply = responseId(mvc.perform(sendMessage(owner, conversation, "Reply"))
+                .andExpect(status().isCreated()).andReturn().getResponse());
+
+        mvc.perform(history(owner, conversation).param("size", "1").param("page", "0"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.totalPages").value(3))
+                .andExpect(jsonPath("$.items[0].id").value(reply.toString()))
+                .andExpect(jsonPath("$.items[0].senderId").value(owner.id().toString()));
+        mvc.perform(history(owner, conversation).param("size", "1").param("page", "1"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.items[0].id").value(second.toString()));
+        mvc.perform(history(owner, conversation).param("size", "1").param("page", "2"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.items[0].id").value(first.toString()));
+        mvc.perform(get("/api/v1/conversations").header(HttpHeaders.AUTHORIZATION, owner.bearer()))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.totalElements").value(1))
+                .andExpect(jsonPath("$.items[0].lastMessage.preview").value("Reply"))
+                .andExpect(jsonPath("$.items[0].lastMessage.createdAt").isNotEmpty())
+                .andExpect(jsonPath("$.items[0].unreadCount").value(2));
+        mvc.perform(readConversation(owner, conversation)).andExpect(status().isOk());
+        mvc.perform(conversation(owner, conversation)).andExpect(status().isOk())
+                .andExpect(jsonPath("$.unreadCount").value(0));
+        mvc.perform(sendMessage(visitor, conversation, "After the read")).andExpect(status().isCreated());
+        mvc.perform(conversation(owner, conversation)).andExpect(status().isOk())
+                .andExpect(jsonPath("$.unreadCount").value(1));
+        mvc.perform(conversation(visitor, conversation)).andExpect(status().isOk())
+                .andExpect(jsonPath("$.unreadCount").value(1));
+    }
+
+    @Test
+    void inboxPaginatesByActivityAndDoesNotExposeUnrelatedConversations() throws Exception {
+        TestIdentity visitor = testIdentity();
+        TestIdentity owner = testIdentity();
+        TestIdentity stranger = testIdentity();
+        UUID earlier = createMessagingFixture(visitor, owner);
+        UUID later = createMessagingFixture(visitor, owner);
+        createMessagingFixture(stranger, owner);
+        mvc.perform(get("/api/v1/conversations").param("size", "1").header(HttpHeaders.AUTHORIZATION, visitor.bearer()))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.items[0].id").value(later.toString()))
+                .andExpect(jsonPath("$.totalElements").value(2));
+        mvc.perform(sendMessage(owner, earlier, "New activity")).andExpect(status().isCreated());
+        mvc.perform(get("/api/v1/conversations").param("size", "1").header(HttpHeaders.AUTHORIZATION, visitor.bearer()))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.items[0].id").value(earlier.toString()));
+    }
+
+    @Test
+    void onlyParticipantsCanReadOrSendAndOnlyAuthorsCanEditOrDelete() throws Exception {
+        TestIdentity visitor = testIdentity();
+        TestIdentity owner = testIdentity();
+        TestIdentity stranger = testIdentity();
+        UUID conversation = createMessagingFixture(visitor, owner);
+        UUID message = responseId(mvc.perform(sendMessage(visitor, conversation, "Original"))
+                .andExpect(status().isCreated()).andReturn().getResponse());
+
+        mvc.perform(get("/api/v1/conversations")).andExpect(status().isUnauthorized());
+        mvc.perform(conversation(stranger, conversation)).andExpect(status().isNotFound());
+        mvc.perform(history(stranger, conversation)).andExpect(status().isNotFound());
+        mvc.perform(readConversation(stranger, conversation)).andExpect(status().isNotFound());
+        mvc.perform(sendMessage(stranger, conversation, "Intrusion")).andExpect(status().isNotFound());
+        mvc.perform(editMessage(owner, message, "Unauthorized edit")).andExpect(status().isNotFound());
+        mvc.perform(delete("/api/v1/messages/{id}", message).header(HttpHeaders.AUTHORIZATION, owner.bearer()))
+                .andExpect(status().isNotFound());
+        mvc.perform(editMessage(visitor, message, "Edited")).andExpect(status().isOk())
+                .andExpect(jsonPath("$.content").value("Edited"));
+        mvc.perform(conversation(owner, conversation)).andExpect(status().isOk())
+                .andExpect(jsonPath("$.lastMessage.preview").value("Edited"))
+                .andExpect(jsonPath("$.unreadCount").value(1));
+        for (int attempt = 0; attempt < 2; attempt++) {
+            mvc.perform(delete("/api/v1/messages/{id}", message).header(HttpHeaders.AUTHORIZATION, visitor.bearer()))
+                    .andExpect(status().isNoContent());
+        }
+        mvc.perform(editMessage(visitor, message, "Restore")).andExpect(status().isConflict());
+        mvc.perform(history(owner, conversation)).andExpect(status().isOk())
+                .andExpect(jsonPath("$.items[0].content").doesNotExist())
+                .andExpect(jsonPath("$.items[0].deletedAt").isNotEmpty());
+        mvc.perform(conversation(owner, conversation)).andExpect(status().isOk())
+                .andExpect(jsonPath("$.lastMessage.deleted").value(true))
+                .andExpect(jsonPath("$.lastMessage.preview").doesNotExist())
+                .andExpect(jsonPath("$.unreadCount").value(0));
+        assertNull(context.getBean(JdbcTemplate.class)
+                .queryForObject("SELECT content FROM messages WHERE id = ?", String.class, message));
+    }
+
+    @Test
+    void validatesMessagesAndRejectsAnUnrelatedSenderInTheDatabase() throws Exception {
+        TestIdentity visitor = testIdentity();
+        TestIdentity owner = testIdentity();
+        TestIdentity stranger = testIdentity();
+        UUID conversation = createMessagingFixture(visitor, owner);
+        mvc.perform(sendMessage(visitor, conversation, "   ")).andExpect(status().isBadRequest());
+        mvc.perform(sendMessage(visitor, conversation, "x".repeat(4001))).andExpect(status().isBadRequest());
+        mvc.perform(history(owner, conversation).param("size", "101")).andExpect(status().isBadRequest());
+        assertThrows(DataIntegrityViolationException.class, () -> context.getBean(JdbcTemplate.class).update("""
+                INSERT INTO messages (id, conversation_id, sender_id, content, created_at, updated_at)
+                VALUES (?, ?, ?, 'Invalid sender', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
+                """, UUID.randomUUID(), conversation, stranger.id()));
+    }
+
+    @Test
+    void simultaneousRequestsCreateOneConversationWithTwoParticipants() throws Exception {
+        TestIdentity visitor = testIdentity();
+        TestIdentity owner = testIdentity();
+        UUID listing = createListing(owner, "OFFER", "Rabat", "1800");
+        setListingStatus(owner, listing, "ACTIVE").andExpect(status().isOk());
+        try (var executor = Executors.newFixedThreadPool(2)) {
+            List<Callable<MockHttpServletResponse>> requests = List.of(
+                    () -> mvc.perform(startConversation(visitor, listing, null)).andReturn().getResponse(),
+                    () -> mvc.perform(startConversation(owner, listing, visitor.id())).andReturn().getResponse());
+            var results = executor.invokeAll(requests, 15, TimeUnit.SECONDS);
+            var first = results.get(0).get();
+            var second = results.get(1).get();
+            assertEquals(Set.of(200, 201), Set.copyOf(List.of(first.getStatus(), second.getStatus())));
+            UUID id = responseId(first);
+            assertEquals(id, responseId(second));
+            JdbcTemplate jdbc = context.getBean(JdbcTemplate.class);
+            assertEquals(1, jdbc.queryForObject("SELECT COUNT(*) FROM conversations WHERE listing_id = ?",
+                    Integer.class, listing));
+            assertEquals(2, jdbc.queryForObject("SELECT COUNT(*) FROM conversation_participants WHERE conversation_id = ?",
+                    Integer.class, id));
+        }
+    }
+
+    private static UUID createMessagingFixture(TestIdentity visitor, TestIdentity owner) throws Exception {
+        UUID listing = createListing(owner, "OFFER", "Rabat", "1800");
+        setListingStatus(owner, listing, "ACTIVE").andExpect(status().isOk());
+        return responseId(mvc.perform(startConversation(visitor, listing, null))
+                .andExpect(status().isCreated()).andReturn().getResponse());
+    }
+
+    private static MockHttpServletRequestBuilder startConversation(TestIdentity actor, UUID listing, UUID recipient) {
+        var payload = context.getBean(JsonMapper.class).createObjectNode().put("listingId", listing.toString());
+        if (recipient != null) {
+            payload.put("recipientId", recipient.toString());
+        }
+        return post("/api/v1/conversations").header(HttpHeaders.AUTHORIZATION, actor.bearer())
+                .contentType(MediaType.APPLICATION_JSON).content(payload.toString());
+    }
+
+    private static MockHttpServletRequestBuilder conversation(TestIdentity actor, UUID id) {
+        return get("/api/v1/conversations/{id}", id).header(HttpHeaders.AUTHORIZATION, actor.bearer());
+    }
+
+    private static MockHttpServletRequestBuilder history(TestIdentity actor, UUID id) {
+        return get("/api/v1/conversations/{id}/messages", id).header(HttpHeaders.AUTHORIZATION, actor.bearer());
+    }
+
+    private static MockHttpServletRequestBuilder sendMessage(TestIdentity actor, UUID id, String content) {
+        return post("/api/v1/conversations/{id}/messages", id).header(HttpHeaders.AUTHORIZATION, actor.bearer())
+                .contentType(MediaType.APPLICATION_JSON).content(messagePayload(content));
+    }
+
+    private static MockHttpServletRequestBuilder editMessage(TestIdentity actor, UUID id, String content) {
+        return patch("/api/v1/messages/{id}", id).header(HttpHeaders.AUTHORIZATION, actor.bearer())
+                .contentType(MediaType.APPLICATION_JSON).content(messagePayload(content));
+    }
+
+    private static MockHttpServletRequestBuilder readConversation(TestIdentity actor, UUID id) {
+        return patch("/api/v1/conversations/{id}/read", id).header(HttpHeaders.AUTHORIZATION, actor.bearer());
+    }
+
+    private static String messagePayload(String content) {
+        return context.getBean(JsonMapper.class).createObjectNode().put("content", content).toString();
     }
 
     private static void inTransaction(Consumer<EntityManager> test) {

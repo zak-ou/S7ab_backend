@@ -17,5 +17,9 @@ interface ListingRepository extends JpaRepository<Listing, UUID>, JpaSpecificati
     @Query("select l from Listing l where l.id = :id and l.owner.id = :ownerId")
     Optional<Listing> findOwnedForUpdate(UUID id, UUID ownerId);
 
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("select l from Listing l where l.id = :id")
+    Optional<Listing> findByIdForUpdate(UUID id);
+
     Page<Listing> findByOwner_Id(UUID ownerId, Pageable pageable);
 }

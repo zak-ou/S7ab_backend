@@ -50,7 +50,7 @@ Paths below start with `/api/v1`. For authenticated calls, include `Authorizatio
 | `GET /listings/{id}` | Public for active listings, owner for other states | Returns listing details and ordered image URLs |
 | `PUT /listings/{id}` | Owner | Replaces editable fields and returns `200` |
 | `PATCH /listings/{id}/status` | Owner | Changes state and returns `200` |
-| `DELETE /listings/{id}` | Owner | Deletes the listing and its images, returning `204`. |
+| `DELETE /listings/{id}` | Owner | Deletes the listing and its images, returning `204`. Listings with conversations return `409` so the history stays available. |
 | `POST /listings/{id}/images` | Owner | Uploads one image from the multipart field `file`, returning `201` |
 | `GET /listings/{id}/images/{imageId}` | Same visibility as the listing | Streams the image with its actual content type |
 | `DELETE /listings/{id}/images/{imageId}` | Owner | Deletes an image, returning `204` |
