@@ -96,7 +96,7 @@ Compose reads `.env` for interpolation. For a direct Maven or JAR run, supply va
 | `GET /api/v1/users/{id}/profile` | Reads an active user's public profile |
 | `GET, PUT /api/v1/users/me/preferences` | Reads or replaces the user's roommate preferences |
 
-See the [user profile guide](docs/user-profile.md) for request examples, validation, and privacy rules.
+See the [user profile guide](docs/user-profile.md) for request examples, validation, and privacy rules. The [listing management guide](docs/listing-management.md) covers the listing and image routes, filters, and local storage configuration.
 
 ```sh
 curl -fsS http://localhost:8080/api/v1/health
