@@ -16,6 +16,7 @@ The backend is a modular monolith with one deployable application. All modules l
 | `listing`, `search`, `matching` | Shared accommodation listings, discovery, and roommate matching |
 | `verification`, `messaging` | User and listing verification, and conversations |
 | `review` | Roommate experiences, reviews, rating summaries, and moderation |
+| `expense` | Private households, shared expenses, balances, and repayment records |
 | `payment` | Reserved payment module |
 | `common` | Shared API paths, health, security configuration, and error handling |
 
@@ -138,3 +139,5 @@ mvn clean verify
 The JUnit 5 suite starts the application programmatically with Spring Boot Test and an isolated in-memory database and exercises health, request validation, security, CORS, and the JWT and refresh-token lifecycle. It runs without Docker or PostgreSQL credentials. Run the Compose stack and check the readiness endpoint to verify the connection to PostgreSQL.
 
 The executable JAR is `target/s7hab-backend.jar`. With the same environment variables used for Maven, run it with `java -jar target/s7hab-backend.jar`.
+
+The [shared expenses guide](docs/shared-expenses.md) covers the household API, splits, balances, and repayment history.

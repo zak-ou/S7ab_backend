@@ -28,6 +28,13 @@ public final class ApiPaths {
     public static final String MY_REVIEWS = V1 + "/users/me/reviews";
     public static final String REVIEW = V1 + "/reviews/{id}";
     public static final String ADMIN_REVIEWS = V1 + "/admin/reviews";
+    public static final String HOUSEHOLDS = V1 + "/households";
+    public static final String HOUSEHOLD = HOUSEHOLDS + "/{id}";
+    public static final String HOUSEHOLD_MEMBERS = HOUSEHOLD + "/members";
+    public static final String HOUSEHOLD_EXPENSES = HOUSEHOLD + "/expenses";
+    public static final String HOUSEHOLD_SETTLEMENTS = HOUSEHOLD + "/settlements";
+    public static final String EXPENSES = V1 + "/expenses";
+    public static final String EXPENSE = EXPENSES + "/{id}";
     public static final String HEALTH = V1 + "/health";
 
     private ApiPaths() {

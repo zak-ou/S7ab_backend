@@ -18,6 +18,7 @@ import java.util.Locale;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.Callable;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
@@ -228,7 +229,7 @@ class S7habBackendApplicationTests {
                 .filter(migration -> migration.getState() == MigrationState.SUCCESS)
                 .map(migration -> migration.getVersion().getVersion())
                 .collect(Collectors.toSet());
-        assertTrue(appliedVersions.containsAll(Set.of("1", "2", "3", "4", "5", "6", "7", "8", "9", "10")));
+        assertTrue(appliedVersions.containsAll(Set.of("1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11")));
     }
 
     @Test
@@ -1733,6 +1734,328 @@ class S7habBackendApplicationTests {
                 .put("reason", "Decision recorded after reading the review.");
         return patch("/api/v1/admin/reviews/{id}/moderate", id).header(HttpHeaders.AUTHORIZATION, admin.bearer())
                 .contentType(MediaType.APPLICATION_JSON).content(payload.toString());
+    }
+
+    @Test
+    void householdMembershipRequiresAnAdminAndRetainsFormerMembers() throws Exception {
+        TestIdentity admin = testIdentity();
+        TestIdentity member = testIdentity();
+        TestIdentity stranger = testIdentity();
+        UUID household = createHousehold(admin);
+        mvc.perform(get("/api/v1/households")).andExpect(status().isUnauthorized());
+        mvc.perform(get("/api/v1/households").header(HttpHeaders.AUTHORIZATION, admin.bearer()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.items[0].id").value(household.toString()))
+                .andExpect(jsonPath("$.items[0].myRole").value("ADMIN"));
+        mvc.perform(get("/api/v1/households/{id}/members", household).header(HttpHeaders.AUTHORIZATION, stranger.bearer()))
+                .andExpect(status().isNotFound());
+        mvc.perform(addHouseholdMember(stranger, household, stranger, "MEMBER")).andExpect(status().isNotFound());
+        UUID added = responseId(mvc.perform(addHouseholdMember(admin, household, member, null))
+                .andExpect(status().isCreated()).andExpect(jsonPath("$.role").value("MEMBER")).andReturn().getResponse());
+        mvc.perform(addHouseholdMember(admin, household, member, "ADMIN")).andExpect(status().isConflict());
+        mvc.perform(addHouseholdMember(member, household, stranger, "MEMBER")).andExpect(status().isForbidden());
+        mvc.perform(delete("/api/v1/households/{id}/members/{memberId}", household, added)
+                        .header(HttpHeaders.AUTHORIZATION, member.bearer())).andExpect(status().isForbidden());
+        mvc.perform(leaveHousehold(admin, household)).andExpect(status().isConflict());
+        mvc.perform(leaveHousehold(member, household)).andExpect(status().isNoContent());
+        mvc.perform(get("/api/v1/households").header(HttpHeaders.AUTHORIZATION, member.bearer()))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.items").isEmpty());
+        mvc.perform(get("/api/v1/households/{id}/members", household).header(HttpHeaders.AUTHORIZATION, admin.bearer()))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.items[1].status").value("LEFT"));
+        mvc.perform(addHouseholdMember(admin, household, member, null)).andExpect(status().isConflict());
+
+        UUID secondAdmin = responseId(mvc.perform(addHouseholdMember(admin, household, stranger, "ADMIN"))
+                .andExpect(status().isCreated()).andReturn().getResponse());
+        mvc.perform(delete("/api/v1/households/{id}/members/{memberId}", household, secondAdmin)
+                        .header(HttpHeaders.AUTHORIZATION, admin.bearer())).andExpect(status().isNoContent());
+    }
+
+    @Test
+    void equalSplitsAllocateRemainderByMembershipIdAndIncludePayersOwnShare() throws Exception {
+        TestIdentity payer = testIdentity();
+        UUID household = createHousehold(payer);
+        UUID own = ownMembership(payer, household);
+        UUID second = addHouseholdMember(payer, household, testIdentity());
+        UUID third = addHouseholdMember(payer, household, testIdentity());
+        var ids = java.util.stream.Stream.of(own, second, third).map(UUID::toString).sorted().toList();
+        var response = mvc.perform(createExpense(payer, household,
+                        equalExpense("10.00", LocalDate.parse("2025-02-01"), UUID.fromString(ids.get(2)),
+                                UUID.fromString(ids.get(0)), UUID.fromString(ids.get(1)))))
+                .andExpect(status().isCreated()).andExpect(jsonPath("$.currency").value("MAD"))
+                .andExpect(jsonPath("$.paidBy").value(payer.id().toString()))
+                .andExpect(jsonPath("$.shares[0].memberId").value(ids.getFirst()))
+                .andExpect(jsonPath("$.shares[0].shareAmount").value(3.34))
+                .andExpect(jsonPath("$.shares[1].shareAmount").value(3.33))
+                .andExpect(jsonPath("$.shares[2].shareAmount").value(3.33)).andReturn().getResponse();
+        UUID expense = responseId(response);
+        var jdbc = context.getBean(JdbcTemplate.class);
+        assertEquals(new BigDecimal("10.00"), jdbc.queryForObject(
+                "SELECT SUM(share_amount) FROM expense_shares WHERE expense_id = ?", BigDecimal.class, expense));
+        assertEquals(0, jdbc.queryForObject("SELECT share_amount - settled_amount FROM expense_shares "
+                + "WHERE expense_id = ? AND member_id = ?", BigDecimal.class, expense, own).signum());
+    }
+
+    @Test
+    void expensesEnforceExactCustomSharesAndPayerOnlyEditsAndDeletes() throws Exception {
+        TestIdentity admin = testIdentity();
+        TestIdentity payer = testIdentity();
+        TestIdentity outsider = testIdentity();
+        UUID household = createHousehold(admin);
+        UUID creditor = ownMembership(admin, household);
+        UUID payerMember = addHouseholdMember(admin, household, payer);
+        UUID otherHousehold = createHousehold(outsider);
+        UUID outsiderMember = ownMembership(outsider, otherHousehold);
+        LocalDate date = LocalDate.parse("2025-03-01");
+        String valid = customExpense("75.50", date, creditor, "30.50", payerMember, "45.00");
+        mvc.perform(createExpense(outsider, household, valid)).andExpect(status().isNotFound());
+        mvc.perform(createExpense(payer, household, customExpense("75.50", date, creditor, "30.00", payerMember, "45.00")))
+                .andExpect(status().isBadRequest());
+        mvc.perform(createExpense(payer, household, customExpense("75.50", date, creditor, "30.501", payerMember, "44.999")))
+                .andExpect(status().isBadRequest());
+        mvc.perform(createExpense(payer, household, customExpense("75.50", date, creditor, "30.50", outsiderMember, "45.00")))
+                .andExpect(status().isBadRequest());
+        mvc.perform(createExpense(payer, household, equalExpense("75.50", date, creditor, creditor)))
+                .andExpect(status().isBadRequest());
+        mvc.perform(createExpense(payer, household, equalExpense("0.00", date, creditor)))
+                .andExpect(status().isBadRequest());
+        UUID expense = responseId(mvc.perform(createExpense(payer, household, valid))
+                .andExpect(status().isCreated()).andReturn().getResponse());
+        mvc.perform(get("/api/v1/households/{id}/expenses", household).param("size", "1")
+                        .header(HttpHeaders.AUTHORIZATION, admin.bearer()))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.items[0].id").value(expense.toString()));
+        mvc.perform(get("/api/v1/expenses/{id}", expense).header(HttpHeaders.AUTHORIZATION, outsider.bearer()))
+                .andExpect(status().isNotFound()).andExpect(jsonPath("$.message").value("Expense not found."));
+        mvc.perform(get("/api/v1/expenses/{id}", expense).header(HttpHeaders.AUTHORIZATION, admin.bearer()))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.shares.length()").value(2));
+        String replacement = equalExpense("80.00", date, creditor);
+        mvc.perform(updateExpense(admin, expense, replacement)).andExpect(status().isForbidden());
+        mvc.perform(deleteExpense(admin, expense)).andExpect(status().isForbidden());
+        mvc.perform(updateExpense(payer, expense, customExpense("75.50", date, creditor, "10.00")))
+                .andExpect(status().isBadRequest());
+        mvc.perform(get("/api/v1/expenses/{id}", expense).header(HttpHeaders.AUTHORIZATION, admin.bearer()))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.amount").value(75.50))
+                .andExpect(jsonPath("$.shares.length()").value(2));
+        mvc.perform(updateExpense(payer, expense, replacement)).andExpect(status().isOk())
+                .andExpect(jsonPath("$.amount").value(80)).andExpect(jsonPath("$.shares.length()").value(1));
+        mvc.perform(get("/api/v1/expenses/{id}", expense).header(HttpHeaders.AUTHORIZATION, payer.bearer()))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.shares[0].shareAmount").value(80));
+        mvc.perform(deleteExpense(payer, expense)).andExpect(status().isNoContent());
+        mvc.perform(get("/api/v1/expenses/{id}", expense).header(HttpHeaders.AUTHORIZATION, payer.bearer()))
+                .andExpect(status().isNotFound());
+    }
+
+    @Test
+    void householdBalancesAreZeroSumAndRepaymentsCountExactlyOnce() throws Exception {
+        TestIdentity alice = testIdentity();
+        TestIdentity badr = testIdentity();
+        TestIdentity chafik = testIdentity();
+        UUID household = createHousehold(alice);
+        UUID aliceMember = ownMembership(alice, household);
+        UUID badrMember = addHouseholdMember(alice, household, badr);
+        UUID chafikMember = addHouseholdMember(alice, household, chafik);
+        assertBalances(alice, household, java.util.Map.of(alice.id(), "0", badr.id(), "0", chafik.id(), "0"));
+        LocalDate date = LocalDate.parse("2025-04-01");
+        mvc.perform(createExpense(alice, household, customExpense("100.00", date, aliceMember, "40.00", badrMember, "60.00")))
+                .andExpect(status().isCreated());
+        mvc.perform(createExpense(badr, household,
+                        customExpense("50.00", date, aliceMember, "20.00", badrMember, "10.00", chafikMember, "20.00")))
+                .andExpect(status().isCreated());
+        assertBalances(alice, household, java.util.Map.of(alice.id(), "40", badr.id(), "-20", chafik.id(), "-20"));
+        mvc.perform(recordSettlement(badr, household, alice.id(), "30.00", date)).andExpect(status().isCreated());
+        assertBalances(alice, household, java.util.Map.of(alice.id(), "10", badr.id(), "10", chafik.id(), "-20"));
+        mvc.perform(get("/api/v1/households/{id}/balances", household)
+                        .header(HttpHeaders.AUTHORIZATION, testIdentity().bearer())).andExpect(status().isNotFound());
+    }
+
+    @Test
+    void repaymentsAreAuditedAllocatedOldestFirstAndProtectExpensesAndDepartures() throws Exception {
+        TestIdentity creditor = testIdentity();
+        TestIdentity debtor = testIdentity();
+        TestIdentity stranger = testIdentity();
+        UUID household = createHousehold(creditor);
+        UUID memberId = addHouseholdMember(creditor, household, debtor);
+        LocalDate date = LocalDate.parse("2025-05-01");
+        String earlier = equalExpense("15.00", date, memberId);
+        String later = equalExpense("20.00", date.plusDays(1), memberId);
+        UUID first = responseId(mvc.perform(createExpense(creditor, household, earlier)).andExpect(status().isCreated())
+                .andReturn().getResponse());
+        UUID second = responseId(mvc.perform(createExpense(creditor, household, later)).andExpect(status().isCreated())
+                .andReturn().getResponse());
+        mvc.perform(leaveHousehold(debtor, household)).andExpect(status().isConflict());
+        mvc.perform(delete("/api/v1/households/{id}/members/{memberId}", household, memberId)
+                        .header(HttpHeaders.AUTHORIZATION, creditor.bearer())).andExpect(status().isConflict());
+        mvc.perform(recordSettlement(debtor, household, stranger.id(), "1.00", date)).andExpect(status().isNotFound());
+        mvc.perform(recordSettlement(debtor, household, debtor.id(), "1.00", date)).andExpect(status().isBadRequest());
+        mvc.perform(recordSettlement(stranger, household, creditor.id(), "1.00", date)).andExpect(status().isNotFound());
+        mvc.perform(recordSettlement(creditor, household, debtor.id(), "1.00", date)).andExpect(status().isConflict());
+        mvc.perform(recordSettlement(debtor, household, creditor.id(), "20.00", date)).andExpect(status().isConflict());
+        mvc.perform(recordSettlement(debtor, household, creditor.id(), "36.00", date.plusDays(1)))
+                .andExpect(status().isConflict());
+        mvc.perform(recordSettlement(debtor, household, creditor.id(), "0.00", date.plusDays(1)))
+                .andExpect(status().isBadRequest());
+        String onBehalf = String.format("{\"receiverId\":\"%s\",\"payerId\":\"%s\",\"amount\":1,\"settlementDate\":\"%s\"}",
+                creditor.id(), stranger.id(), date);
+        mvc.perform(post("/api/v1/households/{id}/settlements", household).header(HttpHeaders.AUTHORIZATION, debtor.bearer())
+                        .contentType(MediaType.APPLICATION_JSON).content(onBehalf)).andExpect(status().isBadRequest());
+        mvc.perform(recordSettlement(debtor, household, creditor.id(), "20.00", date.plusDays(1)))
+                .andExpect(status().isCreated()).andExpect(jsonPath("$.payerId").value(debtor.id().toString()));
+        mvc.perform(get("/api/v1/expenses/{id}", first).header(HttpHeaders.AUTHORIZATION, creditor.bearer()))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.shares[0].settledAmount").value(15));
+        mvc.perform(get("/api/v1/expenses/{id}", second).header(HttpHeaders.AUTHORIZATION, creditor.bearer()))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.shares[0].settledAmount").value(5));
+        mvc.perform(updateExpense(creditor, second, later)).andExpect(status().isConflict());
+        mvc.perform(deleteExpense(creditor, first)).andExpect(status().isConflict());
+        mvc.perform(recordSettlement(debtor, household, creditor.id(), "15.00", date.plusDays(1)))
+                .andExpect(status().isCreated());
+        mvc.perform(leaveHousehold(debtor, household)).andExpect(status().isNoContent());
+        mvc.perform(get("/api/v1/households/{id}/settlements", household).header(HttpHeaders.AUTHORIZATION, creditor.bearer()))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.totalElements").value(2));
+        mvc.perform(get("/api/v1/households/{id}/settlements", household).header(HttpHeaders.AUTHORIZATION, debtor.bearer()))
+                .andExpect(status().isNotFound());
+    }
+
+    @Test
+    void concurrentRepaymentsCannotOverpayTheSameDebt() throws Exception {
+        TestIdentity creditor = testIdentity();
+        TestIdentity debtor = testIdentity();
+        UUID household = createHousehold(creditor);
+        UUID memberId = addHouseholdMember(creditor, household, debtor);
+        LocalDate date = LocalDate.parse("2025-06-01");
+        mvc.perform(createExpense(creditor, household, equalExpense("100.00", date, memberId)))
+                .andExpect(status().isCreated());
+
+        try (var executor = Executors.newFixedThreadPool(2)) {
+            var start = new CountDownLatch(2);
+            Callable<Integer> repay = () -> {
+                start.countDown();
+                assertTrue(start.await(5, TimeUnit.SECONDS));
+                return mvc.perform(recordSettlement(debtor, household, creditor.id(), "60.00", date))
+                        .andReturn().getResponse().getStatus();
+            };
+            var attempts = executor.invokeAll(List.of(repay, repay), 15, TimeUnit.SECONDS);
+            assertEquals(Set.of(201, 409), Set.copyOf(List.of(attempts.get(0).get(), attempts.get(1).get())));
+        }
+        mvc.perform(get("/api/v1/households/{id}/settlements", household).header(HttpHeaders.AUTHORIZATION, creditor.bearer()))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.totalElements").value(1));
+        assertBalances(creditor, household, java.util.Map.of(creditor.id(), "40", debtor.id(), "-40"));
+    }
+
+    @Test
+    void householdSchemaRejectsDuplicateMembershipAndCrossHouseholdShares() throws Exception {
+        TestIdentity first = testIdentity();
+        TestIdentity second = testIdentity();
+        UUID household = createHousehold(first);
+        UUID otherHousehold = createHousehold(second);
+        UUID otherMember = ownMembership(second, otherHousehold);
+        UUID member = ownMembership(first, household);
+        UUID expense = responseId(mvc.perform(createExpense(first, household,
+                        equalExpense("1.00", LocalDate.parse("2025-07-01"), member)))
+                .andExpect(status().isCreated()).andReturn().getResponse());
+        var jdbc = context.getBean(JdbcTemplate.class);
+        assertThrows(DuplicateKeyException.class, () -> jdbc.update("""
+                INSERT INTO household_members (id, household_id, user_id, role, status, joined_at)
+                VALUES (?, ?, ?, 'MEMBER', 'ACTIVE', CURRENT_TIMESTAMP)
+                """, UUID.randomUUID(), household, first.id()));
+        assertThrows(DataIntegrityViolationException.class, () -> jdbc.update("""
+                INSERT INTO expense_shares
+                    (id, household_id, expense_id, member_id, share_amount, settled_amount, created_at, updated_at)
+                VALUES (?, ?, ?, ?, 1, 0, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
+                """, UUID.randomUUID(), household, expense, otherMember));
+    }
+
+    private static UUID createHousehold(TestIdentity actor) throws Exception {
+        return responseId(mvc.perform(post("/api/v1/households").header(HttpHeaders.AUTHORIZATION, actor.bearer())
+                        .contentType(MediaType.APPLICATION_JSON).content("{\"name\":\"Colocation Rabat\"}"))
+                .andExpect(status().isCreated()).andExpect(jsonPath("$.myRole").value("ADMIN")).andReturn().getResponse());
+    }
+
+    private static UUID ownMembership(TestIdentity creator, UUID household) throws Exception {
+        var response = mvc.perform(get("/api/v1/households/{id}/members", household)
+                        .header(HttpHeaders.AUTHORIZATION, creator.bearer()))
+                .andExpect(status().isOk()).andReturn().getResponse();
+        return UUID.fromString(context.getBean(JsonMapper.class).readTree(response.getContentAsByteArray())
+                .get("items").get(0).get("id").asString());
+    }
+
+    private static UUID addHouseholdMember(TestIdentity admin, UUID household, TestIdentity member) throws Exception {
+        return responseId(mvc.perform(addHouseholdMember(admin, household, member, null)).andExpect(status().isCreated())
+                .andReturn().getResponse());
+    }
+
+    private static MockHttpServletRequestBuilder addHouseholdMember(TestIdentity actor, UUID household, TestIdentity added,
+                                                                    String role) {
+        var payload = context.getBean(JsonMapper.class).createObjectNode().put("userId", added.id().toString());
+        if (role != null) {
+            payload.put("role", role);
+        }
+        return post("/api/v1/households/{id}/members", household).header(HttpHeaders.AUTHORIZATION, actor.bearer())
+                .contentType(MediaType.APPLICATION_JSON).content(payload.toString());
+    }
+
+    private static MockHttpServletRequestBuilder leaveHousehold(TestIdentity actor, UUID household) {
+        return delete("/api/v1/households/{id}/members/me", household).header(HttpHeaders.AUTHORIZATION, actor.bearer());
+    }
+
+    private static String equalExpense(String amount, LocalDate date, UUID... members) {
+        var payload = context.getBean(JsonMapper.class).createObjectNode().put("title", "Household bill")
+                .put("category", "ELECTRICITY").put("expenseDate", date.toString())
+                .put("amount", new BigDecimal(amount)).put("splitType", "EQUAL");
+        var ids = payload.putArray("memberIds");
+        for (UUID member : members) {
+            ids.add(member.toString());
+        }
+        return payload.toString();
+    }
+
+    private static String customExpense(String amount, LocalDate date, Object... membersAndAmounts) {
+        var payload = context.getBean(JsonMapper.class).createObjectNode().put("title", "Household bill")
+                .put("category", "GROCERIES").put("expenseDate", date.toString())
+                .put("amount", new BigDecimal(amount)).put("splitType", "CUSTOM");
+        var shares = payload.putArray("shares");
+        for (int i = 0; i < membersAndAmounts.length; i += 2) {
+            shares.addObject().put("memberId", membersAndAmounts[i].toString())
+                    .put("amount", new BigDecimal(membersAndAmounts[i + 1].toString()));
+        }
+        return payload.toString();
+    }
+
+    private static MockHttpServletRequestBuilder createExpense(TestIdentity actor, UUID household, String payload) {
+        return post("/api/v1/households/{id}/expenses", household).header(HttpHeaders.AUTHORIZATION, actor.bearer())
+                .contentType(MediaType.APPLICATION_JSON).content(payload);
+    }
+
+    private static MockHttpServletRequestBuilder updateExpense(TestIdentity actor, UUID expense, String payload) {
+        return put("/api/v1/expenses/{id}", expense).header(HttpHeaders.AUTHORIZATION, actor.bearer())
+                .contentType(MediaType.APPLICATION_JSON).content(payload);
+    }
+
+    private static MockHttpServletRequestBuilder deleteExpense(TestIdentity actor, UUID expense) {
+        return delete("/api/v1/expenses/{id}", expense).header(HttpHeaders.AUTHORIZATION, actor.bearer());
+    }
+
+    private static MockHttpServletRequestBuilder recordSettlement(TestIdentity actor, UUID household, UUID receiver,
+                                                                  String amount, LocalDate date) {
+        var payload = context.getBean(JsonMapper.class).createObjectNode().put("receiverId", receiver.toString())
+                .put("amount", new BigDecimal(amount)).put("settlementDate", date.toString())
+                .put("description", "Cash repayment");
+        return post("/api/v1/households/{id}/settlements", household).header(HttpHeaders.AUTHORIZATION, actor.bearer())
+                .contentType(MediaType.APPLICATION_JSON).content(payload.toString());
+    }
+
+    private static void assertBalances(TestIdentity actor, UUID household, java.util.Map<UUID, String> expected) throws Exception {
+        var response = mvc.perform(get("/api/v1/households/{id}/balances", household)
+                        .header(HttpHeaders.AUTHORIZATION, actor.bearer()))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.currency").value("MAD"))
+                .andExpect(jsonPath("$.balances.length()").value(expected.size())).andReturn().getResponse();
+        var balances = context.getBean(JsonMapper.class).readTree(response.getContentAsByteArray()).get("balances");
+        BigDecimal sum = BigDecimal.ZERO;
+        for (var balance : balances) {
+            UUID userId = UUID.fromString(balance.get("userId").asString());
+            BigDecimal net = balance.get("netBalance").decimalValue();
+            assertEquals(0, new BigDecimal(expected.get(userId)).compareTo(net), "Unexpected balance for " + userId);
+            sum = sum.add(net);
+        }
+        assertEquals(0, sum.signum());
     }
 
     private static void inTransaction(Consumer<EntityManager> test) {
