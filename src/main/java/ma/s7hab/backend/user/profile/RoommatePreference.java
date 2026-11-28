@@ -1,6 +1,7 @@
 package ma.s7hab.backend.user.profile;
 
 import java.math.BigDecimal;
+import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.util.UUID;
 
@@ -56,6 +57,12 @@ public class RoommatePreference {
     @Column(name = "lifestyle_preference", nullable = false, length = 24)
     private LifestylePreference lifestylePreference;
 
+    @Column(name = "preferred_neighborhood", length = 120)
+    private String preferredNeighborhood;
+
+    @Column(name = "desired_move_in_date")
+    private LocalDate desiredMoveInDate;
+
     @CreationTimestamp
     @Column(name = "created_at", nullable = false, updatable = false)
     private LocalDateTime createdAt;
@@ -73,13 +80,15 @@ public class RoommatePreference {
 
     void update(BigDecimal budgetMin, BigDecimal budgetMax, String preferredCity,
                 SmokingPreference smokingPreference, PetsPreference petsPreference,
-                LifestylePreference lifestylePreference) {
+                LifestylePreference lifestylePreference, String preferredNeighborhood, LocalDate desiredMoveInDate) {
         this.budgetMin = budgetMin;
         this.budgetMax = budgetMax;
         this.preferredCity = preferredCity.strip();
         this.smokingPreference = smokingPreference;
         this.petsPreference = petsPreference;
         this.lifestylePreference = lifestylePreference;
+        this.preferredNeighborhood = preferredNeighborhood == null ? null : preferredNeighborhood.strip();
+        this.desiredMoveInDate = desiredMoveInDate;
     }
 
     UUID id() {
@@ -108,6 +117,14 @@ public class RoommatePreference {
 
     LifestylePreference lifestylePreference() {
         return lifestylePreference;
+    }
+
+    String preferredNeighborhood() {
+        return preferredNeighborhood;
+    }
+
+    LocalDate desiredMoveInDate() {
+        return desiredMoveInDate;
     }
 
     LocalDateTime createdAt() {

@@ -13,7 +13,7 @@ final class ListingMapper {
         return new ListingDtos.ListingResponse(listing.getId(), listing.getOwner().getId(), listing.getTitle(),
                 listing.getDescription(), listing.getType(), listing.getCity(), listing.getNeighborhood(),
                 listing.getMonthlyBudget(), listing.getGenderPreference(), listing.getLifestylePreferences(),
-                listing.isPetsAllowed(), listing.getAvailableFrom(), listing.getStatus(),
+                listing.getLifestyle(), listing.isPetsAllowed(), listing.getAvailableFrom(), listing.getStatus(),
                 listing.getCreatedAt(), listing.getUpdatedAt(), images.stream().map(ListingMapper::image).toList());
     }
 

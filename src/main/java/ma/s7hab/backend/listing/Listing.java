@@ -64,6 +64,11 @@ public class Listing {
     @Column(name = "lifestyle_preferences", columnDefinition = "text")
     private String lifestylePreferences;
 
+    @Enumerated(EnumType.STRING)
+    @JdbcTypeCode(SqlTypes.VARCHAR)
+    @Column(length = 24)
+    private Lifestyle lifestyle;
+
     @Column(name = "pets_allowed", nullable = false)
     private boolean petsAllowed;
 
@@ -162,6 +167,14 @@ public class Listing {
         return lifestylePreferences;
     }
 
+    public Lifestyle getLifestyle() {
+        return lifestyle;
+    }
+
+    void setLifestyle(Lifestyle lifestyle) {
+        this.lifestyle = lifestyle;
+    }
+
     public boolean isPetsAllowed() {
         return petsAllowed;
     }
@@ -188,6 +201,10 @@ public class Listing {
 
     public enum GenderPreference {
         ANY, WOMAN, MAN, NON_BINARY, OTHER
+    }
+
+    public enum Lifestyle {
+        QUIET, SOCIAL
     }
 
     public enum Status {

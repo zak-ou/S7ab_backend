@@ -60,11 +60,15 @@ class ListingService {
                 Listing.Type.valueOf(request.listingType()), request.city().strip(), stripped(request.neighborhood()),
                 request.monthlyBudget(), Listing.GenderPreference.valueOf(request.genderPreference()),
                 request.lifestylePreferences(), Boolean.TRUE.equals(request.petsAllowed()), request.availableFrom());
+        listing.setLifestyle(lifestyle(request.lifestyle()));
         return ListingMapper.response(listings.saveAndFlush(listing), List.of());
     }
 
-    public ListingDtos.ListingPage search(ListingDtos.SearchQuery query) {
-        return withImages(listings.findAll(ListingSpecifications.publicSearch(query), pageable(query.pagination())));
+    public ListingDtos.ListingPage search(Jwt principal, ListingDtos.SearchQuery query) {
+        Listing.Status status = query.status() == null ? Listing.Status.ACTIVE : Listing.Status.valueOf(query.status());
+        UUID ownerId = status == Listing.Status.ACTIVE ? null : activeAccount(principal).getId();
+        return withImages(listings.findAll(ListingSpecifications.search(query, status, ownerId),
+                pageable(query.pagination())));
     }
 
     public ListingDtos.ListingPage owned(Jwt principal, ListingDtos.PageQuery page) {
@@ -83,6 +87,7 @@ class ListingService {
                 request.city().strip(), stripped(request.neighborhood()), request.monthlyBudget(),
                 Listing.GenderPreference.valueOf(request.genderPreference()), request.lifestylePreferences(),
                 Boolean.TRUE.equals(request.petsAllowed()), request.availableFrom());
+        listing.setLifestyle(lifestyle(request.lifestyle()));
         listings.flush();
         return ListingMapper.response(listing, images.findByListing_IdOrderByDisplayOrderAsc(id));
     }
@@ -209,6 +214,10 @@ class ListingService {
         int size = query.size() == null ? 20 : query.size();
         String[] order = query.sort() == null ? new String[] {"createdAt", "desc"} : query.sort().split(",", 2);
         return PageRequest.of(page, size, Sort.by(Sort.Direction.fromString(order[1]), order[0]).and(Sort.by("id")));
+    }
+
+    private static Listing.Lifestyle lifestyle(String value) {
+        return value == null ? null : Listing.Lifestyle.valueOf(value);
     }
 
     private static String stripped(String value) {

@@ -50,7 +50,7 @@ Paths below start with `/api/v1`. For authenticated calls, include `Authorizatio
 | `GET /listings/{id}` | Public for active listings, owner for other states | Returns listing details and ordered image URLs |
 | `PUT /listings/{id}` | Owner | Replaces editable fields and returns `200` |
 | `PATCH /listings/{id}/status` | Owner | Changes state and returns `200` |
-| `DELETE /listings/{id}` | Owner | Deletes the listing and its images, returning `204` |
+| `DELETE /listings/{id}` | Owner | Deletes the listing and its images, returning `204`. |
 | `POST /listings/{id}/images` | Owner | Uploads one image from the multipart field `file`, returning `201` |
 | `GET /listings/{id}/images/{imageId}` | Same visibility as the listing | Streams the image with its actual content type |
 | `DELETE /listings/{id}/images/{imageId}` | Owner | Deletes an image, returning `204` |
@@ -89,7 +89,7 @@ Send `{"status":"ACTIVE"}` to the status endpoint to publish. The allowed transi
 GET /api/v1/listings?city=Rabat&neighborhood=Agdal&listingType=OFFER&minBudget=1500&maxBudget=2500&availableFrom=2027-02-01&page=0&size=10&sort=monthlyBudget,asc
 ```
 
-City and neighborhood are exact, case-sensitive matches. Budget bounds are inclusive. `availableFrom` includes listings available on or before the requested date. Pagination starts at page zero and defaults to 20 results, with a maximum size of 100. Accepted sort fields are `createdAt`, `monthlyBudget`, `availableFrom`, and `title`, followed by `asc` or `desc`. The default is `createdAt,desc`, with listing ID as a stable tie-breaker. The response includes `items`, `page`, `size`, `totalElements`, and `totalPages`. The owner endpoint accepts the same pagination and sort options.
+City and neighborhood are exact, case-sensitive matches. Budget bounds are inclusive. `availableFrom` includes listings available on or before the requested date. Pagination starts at page zero and defaults to 20 results, with a maximum size of 100. Accepted sort fields are `createdAt`, `monthlyBudget`, `availableFrom`, and `title`, followed by `asc` or `desc`. The default is `createdAt,desc`, with listing ID as a stable tie-breaker. The response includes `items`, `page`, `size`, `totalElements`, and `totalPages`. The owner endpoint accepts the same pagination and sort options. See [advanced search and matching](search-and-matching.md) for the dedicated search route, private status filters, and the optional structured listing lifestyle.
 
 ### Upload and retrieve an image
 

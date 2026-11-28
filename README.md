@@ -95,8 +95,11 @@ Compose reads `.env` for interpolation. For a direct Maven or JAR run, supply va
 | `GET, PUT, PATCH /api/v1/users/me/profile` | Reads or updates the user's roommate profile |
 | `GET /api/v1/users/{id}/profile` | Reads an active user's public profile |
 | `GET, PUT /api/v1/users/me/preferences` | Reads or replaces the user's roommate preferences |
+| `GET /api/v1/listings/search` | Searches active listings and supports owner-only status filters |
+| `GET /api/v1/users/me/recommendations` | Returns paginated recommendations for the caller |
+| `GET /api/v1/listings/{id}/compatibility` | Explains compatibility with a visible listing |
 
-See the [user profile guide](docs/user-profile.md) for request examples, validation, and privacy rules. The [listing management guide](docs/listing-management.md) covers the listing and image routes, filters, and local storage configuration.
+See the [user profile guide](docs/user-profile.md) for request examples, validation, and privacy rules. The [listing management guide](docs/listing-management.md) covers the listing and image routes and storage. The [search and matching guide](docs/search-and-matching.md) explains advanced filters, recommendation scores, and weights.
 
 ```sh
 curl -fsS http://localhost:8080/api/v1/health

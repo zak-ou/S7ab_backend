@@ -87,9 +87,9 @@ public class SecurityConfig {
                         .requestMatchers(HttpMethod.HEAD, PUBLIC_ROUTES).permitAll()
                         .requestMatchers(HttpMethod.GET, ApiPaths.AUTH + "/csrf", ApiPaths.PUBLIC_PROFILE).permitAll()
                         .requestMatchers(HttpMethod.HEAD, ApiPaths.PUBLIC_PROFILE).permitAll()
-                        .requestMatchers(HttpMethod.GET, ApiPaths.LISTINGS, ApiPaths.LISTING, ApiPaths.LISTING_IMAGE)
+                        .requestMatchers(HttpMethod.GET, ApiPaths.LISTINGS, ApiPaths.LISTING_SEARCH, ApiPaths.LISTING, ApiPaths.LISTING_IMAGE)
                         .permitAll()
-                        .requestMatchers(HttpMethod.HEAD, ApiPaths.LISTINGS, ApiPaths.LISTING, ApiPaths.LISTING_IMAGE)
+                        .requestMatchers(HttpMethod.HEAD, ApiPaths.LISTINGS, ApiPaths.LISTING_SEARCH, ApiPaths.LISTING, ApiPaths.LISTING_IMAGE)
                         .permitAll()
                         .requestMatchers(HttpMethod.POST, ApiPaths.AUTH + "/register", ApiPaths.AUTH + "/login",
                                 ApiPaths.AUTH + "/refresh", ApiPaths.AUTH + "/logout").permitAll()

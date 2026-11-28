@@ -18,6 +18,7 @@ final class ProfileMapper {
     static ProfileDtos.Preferences preferences(RoommatePreference preference) {
         return new ProfileDtos.Preferences(preference.id(), preference.budgetMin(), preference.budgetMax(),
                 preference.preferredCity(), preference.smokingPreference(), preference.petsPreference(),
-                preference.lifestylePreference(), preference.createdAt(), preference.updatedAt());
+                preference.lifestylePreference(), preference.preferredNeighborhood(), preference.desiredMoveInDate(),
+                preference.createdAt(), preference.updatedAt());
     }
 }

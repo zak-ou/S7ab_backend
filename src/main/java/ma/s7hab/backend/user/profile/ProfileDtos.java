@@ -1,6 +1,7 @@
 package ma.s7hab.backend.user.profile;
 
 import java.math.BigDecimal;
+import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.util.UUID;
 
@@ -96,7 +97,9 @@ final class ProfileDtos {
             @NotBlank @Size(max = 100) @Pattern(regexp = CITY_PATTERN) String preferredCity,
             @NotNull @Pattern(regexp = "ANY|SMOKE_FREE|SMOKING_ALLOWED") String smokingPreference,
             @NotNull @Pattern(regexp = "ANY|PET_FREE|PET_FRIENDLY") String petsPreference,
-            @NotNull @Pattern(regexp = "ANY|QUIET|SOCIAL") String lifestylePreference) {
+            @NotNull @Pattern(regexp = "ANY|QUIET|SOCIAL") String lifestylePreference,
+            @Size(max = 120) @Pattern(regexp = "\\p{L}[\\p{L}\\p{M}\\p{N} .'’-]*") String preferredNeighborhood,
+            LocalDate desiredMoveInDate) {
 
         @AssertTrue(message = "budgetMin must be less than or equal to budgetMax")
         @JsonIgnore
@@ -119,6 +122,7 @@ final class ProfileDtos {
 
     record Preferences(UUID id, BigDecimal budgetMin, BigDecimal budgetMax, String preferredCity,
                        SmokingPreference smokingPreference, PetsPreference petsPreference,
-                       LifestylePreference lifestylePreference, LocalDateTime createdAt, LocalDateTime updatedAt) {
+                       LifestylePreference lifestylePreference, String preferredNeighborhood, LocalDate desiredMoveInDate,
+                       LocalDateTime createdAt, LocalDateTime updatedAt) {
     }
 }

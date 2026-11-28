@@ -1,7 +1,9 @@
 package ma.s7hab.backend.listing;
 
-import jakarta.persistence.criteria.Predicate;
 import java.util.ArrayList;
+import java.util.UUID;
+
+import jakarta.persistence.criteria.Predicate;
 
 import ma.s7hab.backend.user.User;
 import org.springframework.data.jpa.domain.Specification;
@@ -11,11 +13,14 @@ final class ListingSpecifications {
     private ListingSpecifications() {
     }
 
-    static Specification<Listing> publicSearch(ListingDtos.SearchQuery search) {
+    static Specification<Listing> search(ListingDtos.SearchQuery search, Listing.Status status, UUID ownerId) {
         return (root, query, criteria) -> {
             var terms = new ArrayList<Predicate>();
-            terms.add(criteria.equal(root.get("status"), Listing.Status.ACTIVE));
+            terms.add(criteria.equal(root.get("status"), status));
             terms.add(criteria.equal(root.get("owner").get("status"), User.Status.ACTIVE));
+            if (ownerId != null) {
+                terms.add(criteria.equal(root.get("owner").get("id"), ownerId));
+            }
             if (search.city() != null) {
                 terms.add(criteria.equal(root.get("city"), search.city().strip()));
             }

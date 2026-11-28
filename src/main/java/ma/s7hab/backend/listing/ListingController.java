@@ -40,9 +40,10 @@ class ListingController {
                 .cacheControl(CacheControl.noStore()).body(listing);
     }
 
-    @GetMapping(ApiPaths.LISTINGS)
-    ListingDtos.ListingPage search(@Valid @ModelAttribute ListingDtos.SearchQuery query) {
-        return listings.search(query);
+    @GetMapping({ApiPaths.LISTINGS, ApiPaths.LISTING_SEARCH})
+    ResponseEntity<ListingDtos.ListingPage> search(@AuthenticationPrincipal Jwt principal,
+                                                   @Valid @ModelAttribute ListingDtos.SearchQuery query) {
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(listings.search(principal, query));
     }
 
     @GetMapping(ApiPaths.MY_LISTINGS)

@@ -108,7 +108,7 @@ PUT replaces all profile fields. Omit `bio` or `profilePictureKey` to clear them
 }
 ```
 
-The response contains the same preference fields plus `id`, `createdAt`, and `updatedAt`. GET returns the same shape.
+The response contains the same preference fields plus `id`, `createdAt`, and `updatedAt`. GET returns the same shape. V7 also accepts optional `preferredNeighborhood` and `desiredMoveInDate` fields for [matching](search-and-matching.md#matching-inputs).
 
 ## Validation
 

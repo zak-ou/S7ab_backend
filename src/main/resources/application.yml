@@ -41,6 +41,12 @@ management:
           include: readinessState,db
 
 app:
+  matching:
+    weights:
+      budget: ${MATCHING_WEIGHT_BUDGET:40}
+      availability: ${MATCHING_WEIGHT_AVAILABILITY:25}
+      lifestyle: ${MATCHING_WEIGHT_LIFESTYLE:20}
+      neighborhood: ${MATCHING_WEIGHT_NEIGHBORHOOD:15}
   listings:
     storage-root: "${LISTING_IMAGE_STORAGE_ROOT:./var/listing-images}"
     max-images: ${LISTING_MAX_IMAGES:10}

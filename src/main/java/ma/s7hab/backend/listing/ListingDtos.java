@@ -35,7 +35,9 @@ final class ListingDtos {
                         @Size(max = 120) @Pattern(regexp = DISTRICT) String neighborhood,
                         @NotNull @DecimalMin("0.01") @Digits(integer = 10, fraction = 2) BigDecimal monthlyBudget,
                         @NotNull @Pattern(regexp = "ANY|WOMAN|MAN|NON_BINARY|OTHER") String genderPreference,
-                        @Size(max = 2000) String lifestylePreferences, Boolean petsAllowed,
+                        @Size(max = 2000) String lifestylePreferences,
+                        @Pattern(regexp = "QUIET|SOCIAL") String lifestyle,
+                        Boolean petsAllowed,
                         @NotNull LocalDate availableFrom) {
 
         @JsonAnySetter
@@ -59,6 +61,7 @@ final class ListingDtos {
     record SearchQuery(@Size(max = 100) @Pattern(regexp = DISTRICT) String city,
                        @Size(max = 120) @Pattern(regexp = DISTRICT) String neighborhood,
                        @Pattern(regexp = TYPES) String listingType,
+                       @Pattern(regexp = "DRAFT|ACTIVE|PAUSED|CLOSED") String status,
                        @DecimalMin("0.00") @Digits(integer = 10, fraction = 2) BigDecimal minBudget,
                        @DecimalMin("0.00") @Digits(integer = 10, fraction = 2) BigDecimal maxBudget,
                        @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate availableFrom,
@@ -79,7 +82,7 @@ final class ListingDtos {
     record ListingResponse(UUID id, UUID ownerId, String title, String description, Listing.Type listingType,
                            String city, String neighborhood, BigDecimal monthlyBudget,
                            Listing.GenderPreference genderPreference, String lifestylePreferences,
-                           boolean petsAllowed, LocalDate availableFrom, Listing.Status status,
+                           Listing.Lifestyle lifestyle, boolean petsAllowed, LocalDate availableFrom, Listing.Status status,
                            LocalDateTime createdAt, LocalDateTime updatedAt, List<ImageResponse> images) {
     }
 

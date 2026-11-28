@@ -68,7 +68,8 @@ class ProfileService {
         RoommatePreference preference = existing.orElseGet(() -> new RoommatePreference(profile));
         preference.update(request.budgetMin(), request.budgetMax(), request.preferredCity(),
                 SmokingPreference.valueOf(request.smokingPreference()), PetsPreference.valueOf(request.petsPreference()),
-                LifestylePreference.valueOf(request.lifestylePreference()));
+                LifestylePreference.valueOf(request.lifestylePreference()), request.preferredNeighborhood(),
+                request.desiredMoveInDate());
         return new WriteResult<>(ProfileMapper.preferences(preferences.saveAndFlush(preference)), existing.isEmpty());
     }
 

@@ -223,7 +223,7 @@ class S7habBackendApplicationTests {
                 .filter(migration -> migration.getState() == MigrationState.SUCCESS)
                 .map(migration -> migration.getVersion().getVersion())
                 .collect(Collectors.toSet());
-        assertTrue(appliedVersions.containsAll(Set.of("1", "2", "3", "4", "5", "6")));
+        assertTrue(appliedVersions.containsAll(Set.of("1", "2", "3", "4", "5", "6", "7")));
     }
 
     @Test
@@ -998,6 +998,123 @@ class S7habBackendApplicationTests {
                 {"title":"Room near campus","description":"Quiet home","listingType":"%s","city":"%s",
                  "neighborhood":"Agdal","monthlyBudget":%s,"genderPreference":"ANY","availableFrom":"2027-01-15"}
                 """.formatted(type, city, budget);
+    }
+
+    @Test
+    void advancedSearchKeepsPrivateStatusesScopedToTheCaller() throws Exception {
+        TestIdentity owner = testIdentity();
+        TestIdentity other = testIdentity();
+        String city = "Oujda";
+        UUID ownerDraft = createListing(owner, "OFFER", city, "1800");
+        createListing(other, "OFFER", city, "1800");
+        UUID active = createListing(other, "OFFER", city, "1800");
+        setListingStatus(other, active, "ACTIVE").andExpect(status().isOk());
+
+        mvc.perform(get("/api/v1/listings/search").param("city", city))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.totalElements").value(1))
+                .andExpect(jsonPath("$.items[0].id").value(active.toString()));
+        mvc.perform(get("/api/v1/listings").param("city", city))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.items[0].id").value(active.toString()));
+        mvc.perform(get("/api/v1/listings/search").param("status", "DRAFT"))
+                .andExpect(status().isUnauthorized());
+        mvc.perform(get("/api/v1/listings/search").param("status", "DRAFT")
+                        .header(HttpHeaders.AUTHORIZATION, owner.bearer()))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.totalElements").value(1))
+                .andExpect(jsonPath("$.items[0].id").value(ownerDraft.toString()));
+        mvc.perform(get("/api/v1/listings/search").param("status", "PUBLISHED"))
+                .andExpect(status().isBadRequest());
+    }
+
+    @Test
+    void recommendationsFilterBeforeRankingAndPaginateByTheSameScoreAsDetails() throws Exception {
+        TestIdentity seeker = testIdentity();
+        TestIdentity owner = testIdentity();
+        TestIdentity suspendedOwner = testIdentity();
+        String city = "Meknès";
+        saveMatchingPreferences(seeker, city, "1500", "2500");
+
+        UUID best = createListing(owner, withLifestyle(listingJson("OFFER", city, "2000"), "QUIET"));
+        UUID partial = createListing(owner, withLifestyle(listingJson("OFFER", city, "1000")
+                .replace("Agdal", "Hamria"), "SOCIAL"));
+        UUID missing = createListing(owner, listingJson("OFFER", city, "1900")
+                .replace("Agdal", "Hamria").replace("2027-01-15", "2027-02-01"));
+        UUID wrongCity = createListing(owner, withLifestyle(listingJson("OFFER", "Fès", "2000"), "QUIET"));
+        UUID expensive = createListing(owner, withLifestyle(listingJson("OFFER", city, "2600"), "QUIET"));
+        UUID own = createListing(seeker, withLifestyle(listingJson("OFFER", city, "2000"), "QUIET"));
+        UUID paused = createListing(owner, withLifestyle(listingJson("OFFER", city, "2000"), "QUIET"));
+        UUID suspended = createListing(suspendedOwner, withLifestyle(listingJson("OFFER", city, "2000"), "QUIET"));
+        for (UUID id : List.of(best, partial, missing, wrongCity, expensive, paused)) {
+            setListingStatus(owner, id, "ACTIVE").andExpect(status().isOk());
+        }
+        setListingStatus(seeker, own, "ACTIVE").andExpect(status().isOk());
+        setListingStatus(owner, paused, "PAUSED").andExpect(status().isOk());
+        setListingStatus(suspendedOwner, suspended, "ACTIVE").andExpect(status().isOk());
+        context.getBean(JdbcTemplate.class).update("UPDATE users SET status = 'SUSPENDED' WHERE id = ?", suspendedOwner.id());
+
+        List<UUID> expectedIds = List.of(best, partial, missing);
+        List<Double> expectedScores = List.of(100.0, 45.0, 40.0);
+        for (int index = 0; index < expectedIds.size(); index++) {
+            mvc.perform(get("/api/v1/users/me/recommendations").header(HttpHeaders.AUTHORIZATION, seeker.bearer())
+                            .param("page", String.valueOf(index)).param("size", "1"))
+                    .andExpect(status().isOk()).andExpect(jsonPath("$.totalElements").value(3))
+                    .andExpect(jsonPath("$.totalPages").value(3))
+                    .andExpect(jsonPath("$.items[0].listing.id").value(expectedIds.get(index).toString()))
+                    .andExpect(jsonPath("$.items[0].score").value(expectedScores.get(index)))
+                    .andExpect(jsonPath("$.items[0].listing.images").doesNotExist())
+                    .andExpect(jsonPath("$.items[0].listing.ownerId").doesNotExist());
+            mvc.perform(compatibility(seeker, expectedIds.get(index)))
+                    .andExpect(status().isOk()).andExpect(jsonPath("$.score").value(expectedScores.get(index)));
+        }
+
+        mvc.perform(compatibility(seeker, partial))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.matchedCriteria[0].criterion").value("AVAILABILITY"))
+                .andExpect(jsonPath("$.unmatchedCriteria[0].outcome").value("PARTIAL"))
+                .andExpect(jsonPath("$.reasons[0]").value("The price is below the minimum of your preferred budget range."));
+        mvc.perform(compatibility(seeker, expensive)).andExpect(status().isOk())
+                .andExpect(jsonPath("$.eligible").value(false)).andExpect(jsonPath("$.score").value(0.0))
+                .andExpect(jsonPath("$.reasons[0]").value("The listing exceeds your maximum budget."));
+        mvc.perform(compatibility(seeker, own)).andExpect(status().isOk())
+                .andExpect(jsonPath("$.eligible").value(false));
+        mvc.perform(compatibility(seeker, paused)).andExpect(status().isNotFound());
+        mvc.perform(compatibility(seeker, suspended)).andExpect(status().isNotFound());
+    }
+
+    @Test
+    void matchingRequiresAuthenticationAndPreferencesAndValidatesPagination() throws Exception {
+        TestIdentity seeker = testIdentity();
+        TestIdentity owner = testIdentity();
+        UUID listing = createListing(owner, "OFFER", "Rabat", "1800");
+        setListingStatus(owner, listing, "ACTIVE").andExpect(status().isOk());
+
+        mvc.perform(get("/api/v1/users/me/recommendations")).andExpect(status().isUnauthorized());
+        mvc.perform(get("/api/v1/listings/{id}/compatibility", listing)).andExpect(status().isUnauthorized());
+        mvc.perform(get("/api/v1/users/me/recommendations").header(HttpHeaders.AUTHORIZATION, seeker.bearer()))
+                .andExpect(status().isNotFound());
+        mvc.perform(compatibility(seeker, listing)).andExpect(status().isNotFound());
+
+        saveMatchingPreferences(seeker, "Rabat", "0", "0");
+        mvc.perform(get("/api/v1/users/me/recommendations").header(HttpHeaders.AUTHORIZATION, seeker.bearer()))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.totalElements").value(0));
+        mvc.perform(get("/api/v1/users/me/recommendations").param("size", "101")
+                        .header(HttpHeaders.AUTHORIZATION, seeker.bearer())).andExpect(status().isBadRequest());
+    }
+
+    private static void saveMatchingPreferences(TestIdentity owner, String city, String min, String max) throws Exception {
+        mvc.perform(profilePut(owner, profileJson(city))).andExpect(status().isCreated());
+        String preferences = preferencesJson(min, max).replace("Salé", city).stripTrailing().replace("}",
+                ",\"preferredNeighborhood\":\"Agdal\",\"desiredMoveInDate\":\"2027-01-16\"}");
+        mvc.perform(preferencesPut(owner, preferences))
+                .andExpect(status().isCreated()).andExpect(jsonPath("$.preferredNeighborhood").value("Agdal"))
+                .andExpect(jsonPath("$.desiredMoveInDate").value("2027-01-16"));
+    }
+
+    private static String withLifestyle(String listing, String lifestyle) {
+        return listing.stripTrailing().replace("}", ",\"lifestyle\":\"" + lifestyle + "\"}");
+    }
+
+    private static MockHttpServletRequestBuilder compatibility(TestIdentity user, UUID listing) {
+        return get("/api/v1/listings/{id}/compatibility", listing).header(HttpHeaders.AUTHORIZATION, user.bearer());
     }
 
     private static void inTransaction(Consumer<EntityManager> test) {
