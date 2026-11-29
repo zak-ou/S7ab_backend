@@ -4,6 +4,7 @@ services:
       context: ../s7hab-frontend
     environment:
       API_SERVER_URL: http://backend:8080/api/v1
+      NOTIFICATION_SOCKET_URL: "${NOTIFICATION_SOCKET_URL:-ws://127.0.0.1:${SERVER_PORT:-8080}/ws/notifications}"
       S7HAB_LOCAL_HTTP: "1"
     ports:
       - "127.0.0.1:${FRONTEND_PORT:-3001}:3000"
@@ -39,6 +40,7 @@ services:
       LISTING_MAX_IMAGES: "${LISTING_MAX_IMAGES:-10}"
       LISTING_IMAGE_MAX_SIZE: "${LISTING_IMAGE_MAX_SIZE:-5MB}"
       LISTING_MULTIPART_MAX_SIZE: "${LISTING_MULTIPART_MAX_SIZE:-6MB}"
+      NOTIFICATION_SOCKET_ORIGINS: "${NOTIFICATION_SOCKET_ORIGINS:-http://localhost:3000,http://127.0.0.1:3000,http://localhost:${FRONTEND_PORT:-3001},http://127.0.0.1:${FRONTEND_PORT:-3001}}"
       CORS_ALLOWED_ORIGINS: "${CORS_ALLOWED_ORIGINS-http://localhost:3000}"
     ports:
       - "127.0.0.1:${SERVER_PORT:-8080}:8080"
