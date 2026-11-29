@@ -2,9 +2,13 @@ package ma.s7hab.backend.auth;
 
 import java.time.Clock;
 import java.time.Duration;
+import java.time.Instant;
+import java.util.Optional;
 
 import ma.s7hab.backend.user.RoleRepository;
+import ma.s7hab.backend.user.User;
 import ma.s7hab.backend.user.UserRepository;
+
 import org.junit.jupiter.api.Test;
 import org.springframework.http.HttpStatus;
 import org.springframework.security.authentication.AuthenticationManager;
@@ -42,5 +46,43 @@ class AuthServiceTest {
         assertEquals(HttpStatus.UNAUTHORIZED, failure.getStatusCode());
         assertEquals("Invalid email or password.", failure.getReason());
         verifyNoInteractions(users, refreshTokens, jwtEncoder);
+    }
+
+    @Test
+    void malformedRefreshTokenIsRejectedBeforeRepositoryAccess() {
+        var tokens = mock(RefreshTokenRepository.class);
+        var encoder = mock(JwtEncoder.class);
+        var service = refreshService(tokens, encoder, Clock.systemUTC());
+
+        var failure = assertThrows(ResponseStatusException.class, () -> service.refresh("not-a-refresh-token"));
+
+        assertEquals(HttpStatus.UNAUTHORIZED, failure.getStatusCode());
+        verifyNoInteractions(tokens, encoder);
+    }
+
+    @Test
+    void refreshAtExactExpirationDoesNotIssueReplacement() {
+        var tokens = mock(RefreshTokenRepository.class);
+        var encoder = mock(JwtEncoder.class);
+        var now = Instant.parse("2027-01-15T12:00:00Z");
+        var service = refreshService(tokens, encoder, Clock.fixed(now, java.time.ZoneOffset.UTC));
+        var plaintext = "A".repeat(43);
+        var hash = AuthService.tokenHash(plaintext);
+        var original = new RefreshToken(mock(User.class), hash, now, now.minusSeconds(60));
+        when(tokens.findByTokenHash(hash)).thenReturn(Optional.of(original));
+
+        var failure = assertThrows(ResponseStatusException.class, () -> service.refresh(plaintext));
+
+        assertEquals(HttpStatus.UNAUTHORIZED, failure.getStatusCode());
+        org.mockito.Mockito.verify(tokens).findByTokenHash(hash);
+        org.mockito.Mockito.verifyNoMoreInteractions(tokens);
+        verifyNoInteractions(encoder);
+    }
+
+    private static AuthService refreshService(RefreshTokenRepository tokens, JwtEncoder encoder, Clock clock) {
+        return new AuthService(mock(UserRepository.class), mock(RoleRepository.class), tokens,
+                mock(PasswordEncoder.class), mock(AuthenticationManager.class), new LoginRateLimiter(), encoder,
+                new AuthProperties("s7hab-ma", "s7hab-api", Duration.ofMinutes(15), Duration.ofDays(30)),
+                clock, mock(PlatformTransactionManager.class));
     }
 }

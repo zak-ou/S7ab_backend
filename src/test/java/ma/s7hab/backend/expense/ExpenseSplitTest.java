@@ -4,6 +4,7 @@ import java.math.BigDecimal;
 import java.time.LocalDate;
 import java.util.List;
 import java.util.UUID;
+import java.util.stream.IntStream;
 
 import org.junit.jupiter.api.Test;
 import org.springframework.http.HttpStatus;
@@ -34,5 +35,20 @@ class ExpenseSplitTest {
 
         assertEquals(HttpStatus.BAD_REQUEST,
                 assertThrows(ResponseStatusException.class, () -> ExpenseSplit.allocate(request)).getStatusCode());
+    }
+
+    @Test
+    void equalSplitPreservesTheMaximumAmountAcrossOneHundredParticipants() {
+        var members = IntStream.rangeClosed(1, 100).mapToObj(index -> new UUID(0, index)).toList().reversed();
+        var total = new BigDecimal("9999999999.99");
+        var request = new ExpenseDtos.WriteExpense("Loyer", "RENT", total, LocalDate.EPOCH,
+                "EQUAL", members, null);
+
+        var shares = ExpenseSplit.allocate(request);
+
+        assertEquals(100, shares.size());
+        assertEquals(total, shares.stream().map(ExpenseSplit.Allocation::amount).reduce(BigDecimal.ZERO, BigDecimal::add));
+        assertEquals(new ExpenseSplit.Allocation(new UUID(0, 1), new BigDecimal("100000000.00")), shares.getFirst());
+        assertEquals(new ExpenseSplit.Allocation(new UUID(0, 100), new BigDecimal("99999999.99")), shares.getLast());
     }
 }

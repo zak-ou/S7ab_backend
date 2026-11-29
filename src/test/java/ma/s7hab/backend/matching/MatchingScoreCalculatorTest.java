@@ -1,5 +1,6 @@
 package ma.s7hab.backend.matching;
 
+
 import java.math.BigDecimal;
 import java.time.LocalDate;
 import java.util.List;
@@ -106,5 +107,17 @@ class MatchingScoreCalculatorTest {
     private static MatchCandidate candidate(String price, LocalDate date, Listing.Lifestyle lifestyle, String neighborhood) {
         return new MatchCandidate(UUID.randomUUID(), OWNER, "Room", Listing.Type.OFFER, "Rabat", neighborhood,
                 new BigDecimal(price), date, lifestyle, Listing.Status.ACTIVE);
+    }
+
+    @Test
+    void zeroWeightCriteriaStillExplainDifferencesWithoutReducingTheScore() {
+        var budgetOnly = new MatchingScoreCalculator(new MatchingWeights(100, 0, 0, 0));
+        var result = budgetOnly.assess(preferences("1500", "2500"), SEEKER,
+                candidate("2500", MOVE_IN.plusDays(1), Listing.Lifestyle.SOCIAL, "Hassan"));
+
+        assertTrue(result.eligible());
+        assertEquals(100, result.score());
+        assertEquals(List.of(Outcome.MATCH, Outcome.NO_MATCH, Outcome.NO_MATCH, Outcome.NO_MATCH),
+                result.criteria().stream().map(MatchingScoreCalculator.CriterionResult::outcome).toList());
     }
 }
