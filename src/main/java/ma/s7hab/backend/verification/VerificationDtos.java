@@ -46,6 +46,8 @@ final class VerificationDtos {
         }
     }
 
+    record PublicStatus(boolean verified) { }
+
     record OwnerView(UUID id, VerificationDocument.DocumentType documentType, VerificationDocument.Status status,
                      LocalDateTime submittedAt, LocalDateTime reviewedAt, String rejectionReason) {
     }

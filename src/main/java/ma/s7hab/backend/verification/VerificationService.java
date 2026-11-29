@@ -29,6 +29,11 @@ import org.springframework.web.server.ResponseStatusException;
 class VerificationService {
 
     private static final Logger log = LoggerFactory.getLogger(VerificationService.class);
+    boolean isVerified(UUID id) {
+        return users.existsByIdAndStatus(id, User.Status.ACTIVE)
+                && documents.existsByUser_IdAndStatus(id, Status.APPROVED);
+    }
+
     private final UserRepository users;
     private final VerificationRepository documents;
     private final BinaryStorage storage;

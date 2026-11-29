@@ -42,6 +42,11 @@ class VerificationController {
                 .cacheControl(CacheControl.noStore()).body(result);
     }
 
+    @GetMapping(ApiPaths.PUBLIC_VERIFICATION_STATUS)
+    ResponseEntity<VerificationDtos.PublicStatus> publicStatus(@PathVariable UUID id) {
+        return noStore(new VerificationDtos.PublicStatus(verification.isVerified(id)));
+    }
+
     @GetMapping(ApiPaths.MY_VERIFICATIONS)
     ResponseEntity<VerificationDtos.PageView<VerificationDtos.OwnerView>> mine(
             @AuthenticationPrincipal Jwt principal, @Valid @ModelAttribute VerificationDtos.PageQuery query) {
