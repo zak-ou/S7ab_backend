@@ -54,6 +54,10 @@ class Conversation {
         return id;
     }
 
+    UUID otherParticipant(UUID participant) {
+        return firstUserId.equals(participant) ? secondUserId : firstUserId;
+    }
+
     Instant updatedAt() {
         return updatedAt;
     }

@@ -11,6 +11,7 @@ import ma.s7hab.backend.verification.VerificationDocument.DocumentType;
 import ma.s7hab.backend.verification.VerificationDocument.Status;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.core.io.Resource;
 import org.springframework.data.jpa.domain.Specification;
@@ -34,13 +35,15 @@ class VerificationService {
                 && documents.existsByUser_IdAndStatus(id, Status.APPROVED);
     }
 
+    private final ApplicationEventPublisher events;
     private final UserRepository users;
     private final VerificationRepository documents;
     private final BinaryStorage storage;
     private final VerificationFileValidator files;
 
     VerificationService(UserRepository users, VerificationRepository documents,
-                        @Qualifier("verificationStorage") BinaryStorage storage, VerificationFileValidator files) {
+                        @Qualifier("verificationStorage") BinaryStorage storage, VerificationFileValidator files, ApplicationEventPublisher events) {
+        this.events = events;
         this.users = users;
         this.documents = documents;
         this.storage = storage;
@@ -143,6 +146,12 @@ class VerificationService {
             throw new ResponseStatusException(HttpStatus.CONFLICT, "Only pending verification requests can be reviewed.");
         }
         document.review(reviewer, reason, LocalDateTime.now());
+        UUID ownerId = document.getUser().getId();
+        if (reason == null) {
+            events.publishEvent(new VerificationApprovedEvent(ownerId));
+        } else {
+            events.publishEvent(new VerificationRejectedEvent(ownerId));
+        }
         return VerificationMapper.admin(document);
     }
 

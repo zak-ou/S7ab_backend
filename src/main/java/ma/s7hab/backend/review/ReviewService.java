@@ -7,6 +7,7 @@ import java.util.UUID;
 
 import ma.s7hab.backend.user.User;
 import ma.s7hab.backend.user.UserRepository;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.http.HttpStatus;
 import org.springframework.security.oauth2.jwt.Jwt;
 import org.springframework.stereotype.Service;
@@ -18,6 +19,7 @@ import org.springframework.web.server.ResponseStatusException;
 @Transactional(readOnly = true)
 class ReviewService {
 
+    private final ApplicationEventPublisher events;
     private final ReviewAccess access;
     private final UserRepository users;
     private final ExperienceRepository experiences;
@@ -27,7 +29,8 @@ class ReviewService {
     private final Clock clock;
 
     ReviewService(ReviewAccess access, UserRepository users, ExperienceRepository experiences, ReviewRepository reviews,
-                  ReviewReportRepository reports, ReviewModerationRepository moderation, Clock clock) {
+                  ReviewReportRepository reports, ReviewModerationRepository moderation, Clock clock, ApplicationEventPublisher events) {
+        this.events = events;
         this.access = access;
         this.users = users;
         this.experiences = experiences;
@@ -140,6 +143,9 @@ class ReviewService {
         var action = moderation.saveAndFlush(new ReviewModerationAction(review, admin, decision, reason, time));
         if (decision != review.status()) {
             review.moderate(decision, time);
+            if (decision == Review.Status.PUBLISHED) {
+                events.publishEvent(new ReviewApprovedEvent(review.reviewedUserId()));
+            }
         }
         int resolved = reports.resolveOpen(id, ReviewReport.Status.OPEN, ReviewReport.Status.RESOLVED, action);
         return ReviewMapper.moderation(id, action, resolved);

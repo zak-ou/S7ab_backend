@@ -8,6 +8,7 @@ import java.util.UUID;
 import ma.s7hab.backend.common.util.ApiPaths;
 import ma.s7hab.backend.user.User;
 import ma.s7hab.backend.user.UserRepository;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Sort;
 import org.springframework.http.CacheControl;
@@ -28,11 +29,13 @@ import org.springframework.web.server.ResponseStatusException;
 @RestController
 @RequestMapping(ApiPaths.MY_FAVORITES)
 class ListingFavoriteController {
+    private final ApplicationEventPublisher events;
     private final ListingFavoriteRepository favorites;
     private final ListingRepository listings;
     private final UserRepository users;
 
-    ListingFavoriteController(ListingFavoriteRepository favorites, ListingRepository listings, UserRepository users) {
+    ListingFavoriteController(ListingFavoriteRepository favorites, ListingRepository listings, UserRepository users, ApplicationEventPublisher events) {
+        this.events = events;
         this.favorites = favorites;
         this.listings = listings;
         this.users = users;
@@ -67,6 +70,10 @@ class ListingFavoriteController {
                     && item.getOwner().getStatus() == User.Status.ACTIVE)
                     .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND));
             favorites.save(new ListingFavorite(userId, id, listing.getTitle(), LocalDateTime.now(ZoneOffset.UTC)));
+            UUID ownerId = listing.getOwner().getId();
+            if (!userId.equals(ownerId)) {
+                events.publishEvent(new ListingFavoritedEvent(id, ownerId));
+            }
         }
         return ResponseEntity.noContent().build();
     }

@@ -7,6 +7,7 @@ import java.util.List;
 import java.util.UUID;
 
 import ma.s7hab.backend.user.User;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.data.domain.Sort;
 import org.springframework.http.HttpStatus;
 import org.springframework.security.oauth2.jwt.Jwt;
@@ -21,6 +22,7 @@ import static ma.s7hab.backend.expense.HouseholdMember.MembershipStatus.ACTIVE;
 @Transactional(readOnly = true)
 class SettlementService {
 
+    private final ApplicationEventPublisher events;
     private final HouseholdAccess access;
     private final HouseholdMemberRepository members;
     private final ExpenseShareRepository shares;
@@ -28,7 +30,8 @@ class SettlementService {
     private final Clock clock;
 
     SettlementService(HouseholdAccess access, HouseholdMemberRepository members, ExpenseShareRepository shares,
-                      SettlementRepository settlements, Clock clock) {
+                      SettlementRepository settlements, Clock clock, ApplicationEventPublisher events) {
+        this.events = events;
         this.access = access;
         this.members = members;
         this.shares = shares;
@@ -82,6 +85,7 @@ class SettlementService {
         Settlement settlement = settlements.save(new Settlement(payer.household(), actor, receiver, amount,
                 request.settlementDate(), description == null || description.isBlank() ? null : description.strip(),
                 now));
+        events.publishEvent(new ExpenseSettlementEvent(householdId, receiver.getId()));
         return ExpenseDtos.settlement(householdId, settlement);
     }
 }

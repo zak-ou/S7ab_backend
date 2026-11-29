@@ -76,7 +76,12 @@ public class SecurityConfig {
                 .sessionManagement(session -> session.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
                 .oauth2ResourceServer(resource -> resource
                         .authenticationEntryPoint(entryPoint)
-                        .jwt(jwt -> jwt.jwtAuthenticationConverter(jwtAuthentication)))
+                        .jwt(jwt -> jwt.jwtAuthenticationConverter(token -> {
+                            if (token.hasClaim("s7hab_purpose")) {
+                                throw new InvalidBearerTokenException("A dedicated token cannot authenticate REST requests.");
+                            }
+                            return jwtAuthentication.convert(token);
+                        })))
                 .exceptionHandling(exceptions -> exceptions
                         .authenticationEntryPoint(entryPoint)
                         .accessDeniedHandler((request, response, exception) -> writeError(
@@ -84,6 +89,7 @@ public class SecurityConfig {
                 .authorizeHttpRequests(authorize -> authorize
                         .dispatcherTypeMatchers(DispatcherType.ERROR).permitAll()
                         .requestMatchers(HttpMethod.GET, PUBLIC_ROUTES).permitAll()
+                        .requestMatchers(HttpMethod.GET, "/ws/notifications").permitAll()
                         .requestMatchers(HttpMethod.HEAD, PUBLIC_ROUTES).permitAll()
                         .requestMatchers(HttpMethod.GET, ApiPaths.AUTH + "/csrf", ApiPaths.PUBLIC_PROFILE, ApiPaths.PUBLIC_VERIFICATION_STATUS, ApiPaths.USER_REVIEWS).permitAll()
                         .requestMatchers(HttpMethod.HEAD, ApiPaths.PUBLIC_PROFILE, ApiPaths.PUBLIC_VERIFICATION_STATUS, ApiPaths.USER_REVIEWS).permitAll()

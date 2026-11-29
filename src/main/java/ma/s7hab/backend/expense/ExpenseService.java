@@ -11,6 +11,7 @@ import java.util.stream.Collectors;
 
 import ma.s7hab.backend.expense.Expense.ExpenseCategory;
 import ma.s7hab.backend.user.User;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.data.domain.Sort;
 import org.springframework.http.HttpStatus;
 import org.springframework.security.oauth2.jwt.Jwt;
@@ -25,6 +26,7 @@ import static ma.s7hab.backend.expense.HouseholdMember.MembershipStatus.ACTIVE;
 @Transactional(readOnly = true)
 class ExpenseService {
 
+    private final ApplicationEventPublisher events;
     private final HouseholdAccess access;
     private final HouseholdMemberRepository members;
     private final ExpenseRepository expenses;
@@ -32,7 +34,8 @@ class ExpenseService {
     private final Clock clock;
 
     ExpenseService(HouseholdAccess access, HouseholdMemberRepository members, ExpenseRepository expenses,
-                   ExpenseShareRepository shares, Clock clock) {
+                   ExpenseShareRepository shares, Clock clock, ApplicationEventPublisher events) {
+        this.events = events;
         this.access = access;
         this.members = members;
         this.expenses = expenses;
@@ -64,7 +67,15 @@ class ExpenseService {
         LocalDateTime now = LocalDateTime.now(clock);
         Expense expense = expenses.save(new Expense(payer.household(), actor, request.title().strip(),
                 ExpenseCategory.valueOf(request.category()), request.amount().setScale(2), request.expenseDate(), now));
-        return ExpenseDtos.details(expense, saveShares(expense, allocation, now));
+        var result = ExpenseDtos.details(expense, saveShares(expense, allocation, now));
+        var recipients = result.shares().stream()
+                .filter(share -> !actor.getId().equals(share.userId()) && share.shareAmount().signum() > 0)
+                .map(ExpenseDtos.ShareView::userId)
+                .collect(java.util.stream.Collectors.toSet());
+        if (!recipients.isEmpty()) {
+            events.publishEvent(new ExpenseCreatedEvent(householdId, recipients));
+        }
+        return result;
     }
 
     @Transactional

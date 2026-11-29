@@ -846,6 +846,93 @@ class S7habBackendApplicationTests {
     }
 
     @Test
+    void favoritesArePrivateIdempotentAndRetainWithdrawnOrDeletedListings() throws Exception {
+        TestIdentity owner = testIdentity();
+        TestIdentity member = testIdentity();
+        TestIdentity outsider = testIdentity();
+        UUID id = createListing(owner, "OFFER", "Rabat", "2500");
+        String base = "/api/v1/users/me/favorites";
+
+        mvc.perform(put(base + "/{id}", id).header(HttpHeaders.AUTHORIZATION, member.bearer()))
+                .andExpect(status().isNotFound());
+        setListingStatus(owner, id, "ACTIVE").andExpect(status().isOk());
+        mvc.perform(get("/api/v1/listings/{id}", id)).andExpect(status().isOk())
+                .andExpect(jsonPath("$.id").value(id.toString()))
+                .andExpect(jsonPath("$.monthlyBudget").value(2500));
+        mvc.perform(get(base)).andExpect(status().isUnauthorized());
+
+        for (int attempt = 0; attempt < 2; attempt++) {
+            mvc.perform(put(base + "/{id}", id).header(HttpHeaders.AUTHORIZATION, member.bearer()))
+                    .andExpect(status().isNoContent());
+        }
+        assertNotificationCount(owner, "LISTING_FAVORITED", 1);
+        assertNotificationCount(member, "LISTING_FAVORITED", 0);
+        var jdbc = context.getBean(JdbcTemplate.class);
+        assertEquals(1L, jdbc.queryForObject(
+                "SELECT COUNT(*) FROM listing_favorites WHERE user_id = ? AND listing_id = ?",
+                Long.class, member.id(), id));
+        mvc.perform(get(base + "/status").param("ids", id.toString(), UUID.randomUUID().toString())
+                        .header(HttpHeaders.AUTHORIZATION, member.bearer()))
+                .andExpect(status().isOk()).andExpect(content().json("[\"" + id + "\"]"));
+        mvc.perform(get(base).header(HttpHeaders.AUTHORIZATION, outsider.bearer()))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.items").isEmpty());
+        mvc.perform(delete(base + "/{id}", id).header(HttpHeaders.AUTHORIZATION, outsider.bearer()))
+                .andExpect(status().isNoContent());
+
+        setListingStatus(owner, id, "PAUSED").andExpect(status().isOk());
+        mvc.perform(get("/api/v1/listings/{id}", id)).andExpect(status().isNotFound());
+        mvc.perform(get(base).header(HttpHeaders.AUTHORIZATION, member.bearer()))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.items[0].listingId").value(id.toString()));
+        mvc.perform(delete("/api/v1/listings/{id}", id).header(HttpHeaders.AUTHORIZATION, owner.bearer()))
+                .andExpect(status().isNoContent());
+        mvc.perform(get(base).header(HttpHeaders.AUTHORIZATION, member.bearer()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.items[0].title").value("Room near campus"));
+        for (int attempt = 0; attempt < 2; attempt++) {
+            mvc.perform(delete(base + "/{id}", id).header(HttpHeaders.AUTHORIZATION, member.bearer()))
+                    .andExpect(status().isNoContent());
+        }
+        assertEquals(0L, jdbc.queryForObject("SELECT COUNT(*) FROM listing_favorites WHERE user_id = ?",
+                Long.class, member.id()));
+    }
+
+    @Test
+    void concurrentFavoriteRequestsPersistOnlyOneRowForTheSameMemberAndListing() throws Exception {
+        var owner = testIdentity();
+        var member = testIdentity();
+        var listing = createListing(owner, "OFFER", "Rabat", "1800");
+        setListingStatus(owner, listing, "ACTIVE").andExpect(status().isOk());
+        Callable<Integer> save = () -> mvc.perform(put("/api/v1/users/me/favorites/{id}", listing)
+                        .header(HttpHeaders.AUTHORIZATION, member.bearer()))
+                .andReturn().getResponse().getStatus();
+
+        try (var executor = Executors.newFixedThreadPool(2)) {
+            var results = executor.invokeAll(List.of(save, save), 15, TimeUnit.SECONDS);
+            for (var result : results) {
+                assertEquals(204, result.get());
+            }
+        }
+
+        assertEquals(1L, context.getBean(JdbcTemplate.class).queryForObject(
+                "SELECT COUNT(*) FROM listing_favorites WHERE user_id = ? AND listing_id = ?",
+                Long.class, member.id(), listing));
+    }
+
+    @Test
+    void favoritesValidatePaginationAndListingIdentifiers() throws Exception {
+        var member = testIdentity();
+        String base = "/api/v1/users/me/favorites";
+        mvc.perform(get(base).param("page", "-1").header(HttpHeaders.AUTHORIZATION, member.bearer()))
+                .andExpect(status().isBadRequest());
+        mvc.perform(get(base).param("size", "101").header(HttpHeaders.AUTHORIZATION, member.bearer()))
+                .andExpect(status().isBadRequest());
+        mvc.perform(get(base + "/status").param("ids", "not-a-uuid").header(HttpHeaders.AUTHORIZATION, member.bearer()))
+                .andExpect(status().isBadRequest());
+        mvc.perform(put(base + "/{id}", UUID.randomUUID()).header(HttpHeaders.AUTHORIZATION, member.bearer()))
+                .andExpect(status().isNotFound());
+    }
+
+    @Test
     void validatesListingPayloadAndSearchParameters() throws Exception {
         TestIdentity owner = testIdentity();
         for (String payload : List.of(listingJson("OFFER", "Rabat", "0"),
@@ -1165,6 +1252,250 @@ class S7habBackendApplicationTests {
     }
 
     @Test
+    void stompAuthenticatesScopesSubscriptionsAndDeliversOnlyCommittedNotifications() throws Exception {
+        var owner = testIdentity();
+        var outsider = testIdentity();
+        var ownerTicket = notificationTicket(owner);
+        var outsiderTicket = notificationTicket(outsider);
+        mvc.perform(get("/api/v1/notifications").header(HttpHeaders.AUTHORIZATION, "Bearer " + ownerTicket))
+                .andExpect(status().isUnauthorized());
+
+        try (var invalid = openStomp(); var forbidden = openStomp(); var receiver = openStomp(); var other = openStomp()) {
+            invalid.connect("invalid-token");
+            invalid.await("ERROR");
+            forbidden.connect(outsiderTicket);
+            forbidden.await("CONNECTED");
+            forbidden.send("SUBSCRIBE\nid:bad\ndestination:/user/" + owner.id() + "/queue/notifications\n\n");
+            forbidden.await("ERROR");
+
+            receiver.connect(ownerTicket);
+            receiver.await("CONNECTED");
+            other.connect(outsiderTicket);
+            other.await("CONNECTED");
+            for (var socket : List.of(receiver, other)) {
+                socket.send("SUBSCRIBE\nid:inbox\ndestination:/user/queue/notifications\n\n");
+            }
+            var registry = context.getBean(org.springframework.messaging.simp.user.SimpUserRegistry.class);
+            long limit = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+            while (!(hasSubscription(registry, owner.id()) && hasSubscription(registry, outsider.id()))) {
+                assertTrue(System.nanoTime() < limit, "STOMP subscriptions were not registered");
+                Thread.sleep(20);
+            }
+            var transaction = new org.springframework.transaction.support.TransactionTemplate(
+                    context.getBean(org.springframework.transaction.PlatformTransactionManager.class));
+            var event = new ma.s7hab.backend.messaging.MessageSentEvent(UUID.randomUUID(), owner.id());
+            transaction.executeWithoutResult(state -> {
+                context.publishEvent(event);
+                state.setRollbackOnly();
+            });
+            transaction.executeWithoutResult(state -> context.publishEvent(event));
+            String message = receiver.await("MESSAGE");
+            var response = mvc.perform(get("/api/v1/notifications").header(HttpHeaders.AUTHORIZATION, owner.bearer()))
+                    .andExpect(status().isOk()).andExpect(jsonPath("$.totalElements").value(1))
+                    .andReturn().getResponse();
+            var item = context.getBean(JsonMapper.class).readTree(response.getContentAsByteArray()).path("items").get(0);
+            assertEquals(item.path("id").asText(), message.substring(message.indexOf("\n\n") + 2));
+            assertNull(other.frames.poll(350, TimeUnit.MILLISECONDS));
+            assertNull(receiver.frames.poll(350, TimeUnit.MILLISECONDS));
+        }
+    }
+
+    private static boolean hasSubscription(org.springframework.messaging.simp.user.SimpUserRegistry registry, UUID id) {
+        var user = registry.getUser(id.toString());
+        return user != null && user.getSessions().stream().anyMatch(session -> !session.getSubscriptions().isEmpty());
+    }
+
+    private static String notificationTicket(TestIdentity user) throws Exception {
+        var response = mvc.perform(post("/api/v1/notifications/socket-ticket")
+                        .header(HttpHeaders.AUTHORIZATION, user.bearer()))
+                .andExpect(status().isOk()).andExpect(header().string(HttpHeaders.CACHE_CONTROL, "no-store"))
+                .andReturn().getResponse();
+        return context.getBean(JsonMapper.class).readTree(response.getContentAsByteArray()).path("token").asText();
+    }
+
+    private static StompProbe openStomp() throws Exception {
+        var probe = new StompProbe();
+        var port = context.getEnvironment().getRequiredProperty("local.server.port");
+        probe.socket = java.net.http.HttpClient.newHttpClient().newWebSocketBuilder()
+                .header("Origin", "http://localhost:3000").subprotocols("v12.stomp")
+                .buildAsync(java.net.URI.create("ws://127.0.0.1:" + port + "/ws/notifications"), probe)
+                .get(5, TimeUnit.SECONDS);
+        return probe;
+    }
+
+    private static final class StompProbe implements java.net.http.WebSocket.Listener, AutoCloseable {
+        private final java.util.concurrent.BlockingQueue<String> frames = new java.util.concurrent.LinkedBlockingQueue<>();
+        private final StringBuilder buffer = new StringBuilder();
+        private java.net.http.WebSocket socket;
+
+        @Override
+        public java.util.concurrent.CompletionStage<?> onText(java.net.http.WebSocket source, CharSequence text, boolean last) {
+            for (int index = 0; index < text.length(); index++) {
+                char character = text.charAt(index);
+                if (character == '\0') {
+                    frames.add(buffer.toString());
+                    buffer.setLength(0);
+                } else {
+                    buffer.append(character);
+                }
+            }
+            source.request(1);
+            return null;
+        }
+
+        void connect(String token) {
+            send("CONNECT\naccept-version:1.2\nhost:localhost\nAuthorization:Bearer " + token + "\n\n");
+        }
+
+        void send(String frame) {
+            socket.sendText(frame + '\0', true).join();
+        }
+
+        String await(String command) throws InterruptedException {
+            String frame = frames.poll(5, TimeUnit.SECONDS);
+            assertNotNull(frame, "Missing STOMP frame " + command);
+            assertTrue(frame.startsWith(command + "\n"), "Unexpected STOMP frame: " + frame);
+            return frame;
+        }
+
+        @Override
+        public void close() {
+            if (socket != null) socket.abort();
+        }
+    }
+
+    @Test
+    void notificationPreferencesDefaultToEnabledAndGateOnlyFutureMessagesForTheirOwner() throws Exception {
+        var sender = testIdentity();
+        var recipient = testIdentity();
+        var outsider = testIdentity();
+        var conversation = createMessagingFixture(sender, recipient);
+        String path = "/api/v1/notification-preferences";
+        mvc.perform(get(path)).andExpect(status().isUnauthorized());
+        mvc.perform(put(path).contentType(MediaType.APPLICATION_JSON).content("{}")).andExpect(status().isUnauthorized());
+        var defaults = mvc.perform(get(path).header(HttpHeaders.AUTHORIZATION, recipient.bearer()))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.messagesEnabled").value(true))
+                .andExpect(jsonPath("$.visitsEnabled").value(true))
+                .andExpect(jsonPath("$.verificationEnabled").value(true))
+                .andExpect(jsonPath("$.reviewsEnabled").value(true))
+                .andExpect(jsonPath("$.expensesEnabled").value(true))
+                .andExpect(jsonPath("$.favoritesEnabled").value(true))
+                .andExpect(jsonPath("$.userId").doesNotExist()).andReturn().getResponse();
+        var jdbc = context.getBean(JdbcTemplate.class);
+        assertEquals(1, jdbc.queryForObject("SELECT COUNT(*) FROM notification_preferences WHERE user_id = ?",
+                Integer.class, recipient.id()));
+        var values = context.getBean(JsonMapper.class).readTree(defaults.getContentAsByteArray());
+        var disabled = context.getBean(JsonMapper.class).createObjectNode().setAll((tools.jackson.databind.node.ObjectNode) values)
+                .put("messagesEnabled", false);
+        var injected = disabled.deepCopy().put("userId", outsider.id().toString());
+        mvc.perform(put(path).header(HttpHeaders.AUTHORIZATION, recipient.bearer())
+                        .contentType(MediaType.APPLICATION_JSON).content(injected.toString()))
+                .andExpect(status().isBadRequest());
+        mvc.perform(put(path).header(HttpHeaders.AUTHORIZATION, recipient.bearer())
+                        .contentType(MediaType.APPLICATION_JSON).content("{\"messagesEnabled\":false}"))
+                .andExpect(status().isBadRequest());
+
+        mvc.perform(sendMessage(sender, conversation, "Avant le changement")).andExpect(status().isCreated());
+        assertNotificationCount(recipient, "MESSAGE_RECEIVED", 1);
+        mvc.perform(put(path).header(HttpHeaders.AUTHORIZATION, recipient.bearer())
+                        .contentType(MediaType.APPLICATION_JSON).content(disabled.toString()))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.messagesEnabled").value(false));
+        mvc.perform(get(path).header(HttpHeaders.AUTHORIZATION, outsider.bearer()))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.messagesEnabled").value(true));
+        mvc.perform(get(path).header(HttpHeaders.AUTHORIZATION, recipient.bearer()))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.messagesEnabled").value(false));
+        mvc.perform(sendMessage(sender, conversation, "Pendant la désactivation")).andExpect(status().isCreated());
+        assertNotificationCount(recipient, "MESSAGE_RECEIVED", 1);
+        mvc.perform(put(path).header(HttpHeaders.AUTHORIZATION, recipient.bearer())
+                        .contentType(MediaType.APPLICATION_JSON).content(values.toString()))
+                .andExpect(status().isOk());
+        mvc.perform(sendMessage(sender, conversation, "Après la réactivation")).andExpect(status().isCreated());
+        assertNotificationCount(recipient, "MESSAGE_RECEIVED", 2);
+    }
+
+    @Test
+    void notificationInboxIsPrivateAndSupportsPaginationReadAndDeletion() throws Exception {
+        TestIdentity sender = testIdentity();
+        TestIdentity recipient = testIdentity();
+        TestIdentity outsider = testIdentity();
+        UUID conversation = createMessagingFixture(sender, recipient);
+        mvc.perform(sendMessage(sender, conversation, "Contenu privé un")).andExpect(status().isCreated());
+        mvc.perform(sendMessage(sender, conversation, "Contenu privé deux")).andExpect(status().isCreated());
+        String base = "/api/v1/notifications";
+        mvc.perform(get(base)).andExpect(status().isUnauthorized());
+        mvc.perform(get(base).param("size", "101").header(HttpHeaders.AUTHORIZATION, recipient.bearer()))
+                .andExpect(status().isBadRequest());
+        mvc.perform(get(base + "/unread-count").header(HttpHeaders.AUTHORIZATION, recipient.bearer()))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.count").value(2));
+        var first = mvc.perform(get(base).param("size", "1").param("recipientId", outsider.id().toString())
+                        .header(HttpHeaders.AUTHORIZATION, recipient.bearer()))
+                .andExpect(status().isOk())
+                .andExpect(header().string(HttpHeaders.CACHE_CONTROL, "no-store"))
+                .andExpect(jsonPath("$.totalPages").value(2))
+                .andExpect(jsonPath("$.items[0].type").value("MESSAGE_RECEIVED"))
+                .andExpect(jsonPath("$.items[0].targetUrl").value("/messages/" + conversation))
+                .andExpect(jsonPath("$.items[0].recipientId").doesNotExist())
+                .andExpect(jsonPath("$.items[0].message").value("Vous avez reçu un message privé."))
+                .andReturn().getResponse();
+        var mapper = context.getBean(tools.jackson.databind.json.JsonMapper.class);
+        var id = UUID.fromString(mapper.readTree(first.getContentAsByteArray()).path("items").get(0).path("id").asText());
+        mvc.perform(get(base).param("size", "1").param("page", "1").header(HttpHeaders.AUTHORIZATION, recipient.bearer()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.items[0].id").value(org.hamcrest.Matchers.not(id.toString())));
+        mvc.perform(patch(base + "/{id}/read", id).header(HttpHeaders.AUTHORIZATION, outsider.bearer()))
+                .andExpect(status().isNotFound());
+        mvc.perform(delete(base + "/{id}", id).header(HttpHeaders.AUTHORIZATION, outsider.bearer()))
+                .andExpect(status().isNotFound());
+        mvc.perform(delete(base).header(HttpHeaders.AUTHORIZATION, outsider.bearer())).andExpect(status().isNoContent());
+        mvc.perform(get(base + "/unread-count").header(HttpHeaders.AUTHORIZATION, sender.bearer()))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.count").value(0));
+        for (int attempt = 0; attempt < 2; attempt++) {
+            mvc.perform(patch(base + "/{id}/read", id).header(HttpHeaders.AUTHORIZATION, recipient.bearer()))
+                    .andExpect(status().isOk()).andExpect(jsonPath("$.read").value(true));
+        }
+        mvc.perform(get(base + "/unread-count").header(HttpHeaders.AUTHORIZATION, recipient.bearer()))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.count").value(1));
+        mvc.perform(patch(base + "/read-all").header(HttpHeaders.AUTHORIZATION, recipient.bearer()))
+                .andExpect(status().isNoContent());
+        mvc.perform(get(base + "/unread-count").header(HttpHeaders.AUTHORIZATION, recipient.bearer()))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.count").value(0));
+        mvc.perform(delete(base + "/{id}", id).header(HttpHeaders.AUTHORIZATION, recipient.bearer()))
+                .andExpect(status().isNoContent());
+        mvc.perform(get(base).header(HttpHeaders.AUTHORIZATION, recipient.bearer()))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.totalElements").value(1));
+        mvc.perform(delete(base).header(HttpHeaders.AUTHORIZATION, recipient.bearer()))
+                .andExpect(status().isNoContent());
+        mvc.perform(get(base).header(HttpHeaders.AUTHORIZATION, recipient.bearer()))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.items").isEmpty());
+    }
+
+    private static void assertNotificationCount(TestIdentity user, String type, long expected) throws Exception {
+        var response = mvc.perform(get("/api/v1/notifications").param("size", "100")
+                        .header(HttpHeaders.AUTHORIZATION, user.bearer()))
+                .andExpect(status().isOk()).andReturn().getResponse();
+        var items = context.getBean(JsonMapper.class).readTree(response.getContentAsByteArray()).path("items");
+        long matching = 0;
+        for (var item : items) {
+            if (type.equals(item.path("type").asText())) matching++;
+        }
+        assertEquals(expected, matching, type);
+    }
+
+    @Test
+    void rolledBackBusinessTransactionDoesNotPersistNotification() throws Exception {
+        var member = testIdentity();
+        var event = new ma.s7hab.backend.messaging.MessageSentEvent(UUID.randomUUID(), member.id());
+        var transaction = new org.springframework.transaction.support.TransactionTemplate(
+                context.getBean(org.springframework.transaction.PlatformTransactionManager.class));
+        transaction.executeWithoutResult(state -> {
+            context.publishEvent(event);
+            state.setRollbackOnly();
+        });
+        mvc.perform(get("/api/v1/notifications/unread-count").header(HttpHeaders.AUTHORIZATION, member.bearer()))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.count").value(0));
+    }
+
+    @Test
     void sendsAndPaginatesMessagesAndTracksTheReadWatermark() throws Exception {
         TestIdentity visitor = testIdentity();
         TestIdentity owner = testIdentity();
@@ -1391,6 +1722,7 @@ class S7habBackendApplicationTests {
                 .andExpect(status().isConflict());
         mvc.perform(rejectVerification(admin, first, " too short "))
                 .andExpect(status().isBadRequest());
+        assertNotificationCount(owner, "VERIFICATION_REJECTED", 0);
         String reason = "The student card expiry date cannot be read.";
         mvc.perform(rejectVerification(admin, first, reason)).andExpect(status().isOk())
                 .andExpect(jsonPath("$.status").value("REJECTED"))
@@ -1398,6 +1730,8 @@ class S7habBackendApplicationTests {
                 .andExpect(jsonPath("$.reviewedBy").value(admin.id().toString()))
                 .andExpect(jsonPath("$.reviewedAt").isNotEmpty());
         mvc.perform(approveVerification(admin, first)).andExpect(status().isConflict());
+        assertNotificationCount(owner, "VERIFICATION_REJECTED", 1);
+        assertNotificationCount(admin, "VERIFICATION_REJECTED", 0);
         UUID second = submitVerification(owner, "STUDENT_CARD");
         assertNotEquals(first, second);
         mvc.perform(get("/api/v1/verifications/me/{id}", first).header(HttpHeaders.AUTHORIZATION, owner.bearer()))
@@ -1423,11 +1757,17 @@ class S7habBackendApplicationTests {
                 .andExpect(header().string(HttpHeaders.CONTENT_DISPOSITION, "attachment; filename=\"verification-" + id + ".png\""))
                 .andExpect(content().bytes(Files.readAllBytes(verificationStorage.resolve(key))));
 
+        mvc.perform(get("/api/v1/users/{id}/verification-status", owner.id()))
+                .andExpect(status().isOk()).andExpect(content().json("{\"verified\":false}", org.springframework.test.json.JsonCompareMode.STRICT));
         mvc.perform(approveVerification(admin, id)).andExpect(status().isOk())
                 .andExpect(jsonPath("$.status").value("APPROVED"))
                 .andExpect(jsonPath("$.reviewedBy").value(admin.id().toString()))
                 .andExpect(jsonPath("$.reviewedAt").isNotEmpty())
                 .andExpect(jsonPath("$.rejectionReason").doesNotExist());
+        mvc.perform(get("/api/v1/users/{id}/verification-status", owner.id()))
+                .andExpect(status().isOk()).andExpect(content().json("{\"verified\":true}", org.springframework.test.json.JsonCompareMode.STRICT));
+        assertNotificationCount(owner, "VERIFICATION_APPROVED", 1);
+        assertNotificationCount(admin, "VERIFICATION_APPROVED", 0);
         mvc.perform(verificationUpload(owner, "EMPLOYMENT_PROOF", verificationScan()))
                 .andExpect(status().isConflict());
         mvc.perform(get("/api/v1/admin/verifications")
@@ -1613,9 +1953,11 @@ class S7habBackendApplicationTests {
         UUID two = createPendingReview(testIdentity(), target, "2");
         UUID one = createPendingReview(testIdentity(), target, "1");
         createPendingReview(testIdentity(), target, "4");
+        assertNotificationCount(target, "NEW_REVIEW", 0);
         mvc.perform(moderateReview(admin, five, "PUBLISHED")).andExpect(status().isOk());
         mvc.perform(moderateReview(admin, two, "PUBLISHED")).andExpect(status().isOk());
         mvc.perform(moderateReview(admin, one, "HIDDEN")).andExpect(status().isOk());
+        assertNotificationCount(target, "NEW_REVIEW", 2);
         mvc.perform(get("/api/v1/users/{id}/reviews", target.id()).param("size", "1"))
                 .andExpect(status().isOk()).andExpect(jsonPath("$.reviews.totalElements").value(2))
                 .andExpect(jsonPath("$.reviews.items.length()").value(1))
@@ -1857,11 +2199,18 @@ class S7habBackendApplicationTests {
         LocalDate date = LocalDate.parse("2025-04-01");
         mvc.perform(createExpense(alice, household, customExpense("100.00", date, aliceMember, "40.00", badrMember, "60.00")))
                 .andExpect(status().isCreated());
+        assertNotificationCount(alice, "NEW_EXPENSE", 0);
+        assertNotificationCount(badr, "NEW_EXPENSE", 1);
+        assertNotificationCount(chafik, "NEW_EXPENSE", 0);
         mvc.perform(createExpense(badr, household,
                         customExpense("50.00", date, aliceMember, "20.00", badrMember, "10.00", chafikMember, "20.00")))
                 .andExpect(status().isCreated());
         assertBalances(alice, household, java.util.Map.of(alice.id(), "40", badr.id(), "-20", chafik.id(), "-20"));
         mvc.perform(recordSettlement(badr, household, alice.id(), "30.00", date)).andExpect(status().isCreated());
+        assertNotificationCount(alice, "NEW_EXPENSE", 1);
+        assertNotificationCount(chafik, "NEW_EXPENSE", 1);
+        assertNotificationCount(alice, "EXPENSE_SETTLEMENT", 1);
+        assertNotificationCount(badr, "EXPENSE_SETTLEMENT", 0);
         assertBalances(alice, household, java.util.Map.of(alice.id(), "10", badr.id(), "10", chafik.id(), "-20"));
         mvc.perform(get("/api/v1/households/{id}/balances", household)
                         .header(HttpHeaders.AUTHORIZATION, testIdentity().bearer())).andExpect(status().isNotFound());

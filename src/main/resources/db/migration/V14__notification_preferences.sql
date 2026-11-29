@@ -1,0 +1,15 @@
+CREATE TABLE notification_preferences (
+    user_id UUID PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+    messages_enabled BOOLEAN NOT NULL DEFAULT TRUE,
+    visits_enabled BOOLEAN NOT NULL DEFAULT TRUE,
+    verification_enabled BOOLEAN NOT NULL DEFAULT TRUE,
+    reviews_enabled BOOLEAN NOT NULL DEFAULT TRUE,
+    expenses_enabled BOOLEAN NOT NULL DEFAULT TRUE,
+    favorites_enabled BOOLEAN NOT NULL DEFAULT TRUE
+);
+
+ALTER TABLE notifications DROP CONSTRAINT ck_notification_type;
+ALTER TABLE notifications ADD CONSTRAINT ck_notification_type CHECK (type IN (
+    'MESSAGE_RECEIVED', 'VISIT_REQUEST', 'VERIFICATION_APPROVED', 'VERIFICATION_REJECTED',
+    'NEW_REVIEW', 'NEW_EXPENSE', 'EXPENSE_SETTLEMENT', 'LISTING_FAVORITED', 'ACCOUNT_SECURITY'
+));

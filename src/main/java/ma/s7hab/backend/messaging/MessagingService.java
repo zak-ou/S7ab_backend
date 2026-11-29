@@ -7,6 +7,7 @@ import java.util.UUID;
 import ma.s7hab.backend.listing.ListingMessagingAccess;
 import ma.s7hab.backend.user.User;
 import ma.s7hab.backend.user.UserRepository;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.http.HttpStatus;
 import org.springframework.security.oauth2.jwt.Jwt;
 import org.springframework.stereotype.Service;
@@ -17,6 +18,7 @@ import org.springframework.web.server.ResponseStatusException;
 @Transactional(readOnly = true)
 class MessagingService {
 
+    private final ApplicationEventPublisher events;
     private final UserRepository users;
     private final ListingMessagingAccess listings;
     private final ConversationRepository conversations;
@@ -24,7 +26,8 @@ class MessagingService {
     private final MessageRepository messages;
 
     MessagingService(UserRepository users, ListingMessagingAccess listings, ConversationRepository conversations,
-                     ConversationParticipantRepository participants, MessageRepository messages) {
+                     ConversationParticipantRepository participants, MessageRepository messages, ApplicationEventPublisher events) {
+        this.events = events;
         this.users = users;
         this.listings = listings;
         this.conversations = conversations;
@@ -92,7 +95,9 @@ class MessagingService {
         Conversation conversation = requireLockedConversation(id, actor);
         Instant timestamp = conversation.recordMessage(Instant.now());
         var message = new Message(conversation, users.getReferenceById(actor), request.content().strip(), timestamp);
-        return MessagingMapper.message(messages.save(message));
+        var result = MessagingMapper.message(messages.save(message));
+        events.publishEvent(new MessageSentEvent(id, conversation.otherParticipant(actor)));
+        return result;
     }
 
     @Transactional

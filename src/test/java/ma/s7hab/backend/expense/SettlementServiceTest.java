@@ -9,6 +9,7 @@ import java.util.UUID;
 
 import ma.s7hab.backend.user.User;
 import org.junit.jupiter.api.Test;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.http.HttpStatus;
 import org.springframework.security.oauth2.jwt.Jwt;
 import org.springframework.web.server.ResponseStatusException;
@@ -30,7 +31,7 @@ class SettlementServiceTest {
         var members = mock(HouseholdMemberRepository.class);
         var shares = mock(ExpenseShareRepository.class);
         var settlements = mock(SettlementRepository.class);
-        var service = new SettlementService(access, members, shares, settlements, Clock.systemUTC());
+        var service = new SettlementService(access, members, shares, settlements, Clock.systemUTC(), mock(ApplicationEventPublisher.class));
         var payer = mock(User.class);
         var receiver = mock(User.class);
         var payerMembership = mock(HouseholdMember.class);
