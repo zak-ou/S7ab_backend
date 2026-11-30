@@ -1414,6 +1414,109 @@ class S7habBackendApplicationTests {
     }
 
     @Test
+    void searchAlertsValidateBudgetsAndRemainPrivateThroughoutTheirLifecycle() throws Exception {
+        var member = testIdentity();
+        var stranger = testIdentity();
+        String base = "/api/v1/search-alerts";
+        mvc.perform(get(base)).andExpect(status().isUnauthorized());
+        mvc.perform(post(base).header(HttpHeaders.AUTHORIZATION, member.bearer())
+                        .contentType(MediaType.APPLICATION_JSON).content("""
+                        {"name":"Budget invalide","minBudget":3000,"maxBudget":2000}
+                        """)).andExpect(status().isBadRequest());
+        mvc.perform(post(base).header(HttpHeaders.AUTHORIZATION, member.bearer())
+                        .contentType(MediaType.APPLICATION_JSON).content("""
+                        {"name":"Invalid","userId":"%s"}
+                        """.formatted(stranger.id()))).andExpect(status().isBadRequest());
+        UUID id = createSearchAlert(member, """
+                {"name":"  Rabat  ","city":"Rabat","maxBudget":3000,"listingType":"OFFER"}
+                """);
+        mvc.perform(get(base).param("size", "1").header(HttpHeaders.AUTHORIZATION, member.bearer()))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.totalElements").value(1))
+                .andExpect(jsonPath("$.items[0].name").value("Rabat"));
+        mvc.perform(get(base + "/{id}", id).header(HttpHeaders.AUTHORIZATION, stranger.bearer()))
+                .andExpect(status().isNotFound());
+        mvc.perform(put(base + "/{id}", id).header(HttpHeaders.AUTHORIZATION, stranger.bearer())
+                        .contentType(MediaType.APPLICATION_JSON).content("{\"name\":\"Autre\"}"))
+                .andExpect(status().isNotFound());
+        mvc.perform(patch(base + "/{id}/status", id).header(HttpHeaders.AUTHORIZATION, stranger.bearer())
+                        .contentType(MediaType.APPLICATION_JSON).content("{\"active\":false}"))
+                .andExpect(status().isNotFound());
+        mvc.perform(delete(base + "/{id}", id).header(HttpHeaders.AUTHORIZATION, stranger.bearer()))
+                .andExpect(status().isNotFound());
+        mvc.perform(put(base + "/{id}", id).header(HttpHeaders.AUTHORIZATION, member.bearer())
+                        .contentType(MediaType.APPLICATION_JSON).content("{\"name\":\"Sans limite\"}"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.name").value("Sans limite"))
+                .andExpect(jsonPath("$.maxBudget").doesNotExist()).andExpect(jsonPath("$.active").value(true));
+        mvc.perform(patch(base + "/{id}/status", id).header(HttpHeaders.AUTHORIZATION, member.bearer())
+                        .contentType(MediaType.APPLICATION_JSON).content("{\"active\":false}"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.active").value(false));
+        mvc.perform(delete(base + "/{id}", id).header(HttpHeaders.AUTHORIZATION, member.bearer()))
+                .andExpect(status().isNoContent());
+        mvc.perform(get(base + "/{id}", id).header(HttpHeaders.AUTHORIZATION, member.bearer()))
+                .andExpect(status().isNotFound());
+    }
+
+    @Test
+    void publishingMatchesOnlyEligibleSearchAlertsAndRepublishingDoesNotDuplicateDelivery() throws Exception {
+        var owner = testIdentity();
+        var match = testIdentity();
+        var muted = testIdentity();
+        var paused = testIdentity();
+        var mismatch = testIdentity();
+        var exact = """
+                {"name":"Rabat","city":"Rabat","minBudget":1800,"maxBudget":1800,
+                 "listingType":"OFFER","moveInDate":"2027-01-15"}
+                """;
+        UUID exactId = createSearchAlert(match, exact);
+        createSearchAlert(match, "{\"name\":\"Tous les critères facultatifs\"}");
+        createSearchAlert(owner, exact);
+        createSearchAlert(muted, exact);
+        UUID pausedId = createSearchAlert(paused, exact);
+        mvc.perform(patch("/api/v1/search-alerts/{id}/status", pausedId).header(HttpHeaders.AUTHORIZATION, paused.bearer())
+                        .contentType(MediaType.APPLICATION_JSON).content("{\"active\":false}"))
+                .andExpect(status().isOk());
+        createSearchAlert(mismatch, exact.replace("Rabat", "rabat"));
+        createSearchAlert(mismatch, exact.replace("1800", "1799.99"));
+        createSearchAlert(mismatch, exact.replace("OFFER", "LOOKING_FOR_ROOMMATE"));
+        createSearchAlert(mismatch, exact.replace("2027-01-15", "2027-01-14"));
+        var preferences = """
+                {"messagesEnabled":true,"visitsEnabled":true,"verificationEnabled":true,
+                 "reviewsEnabled":true,"expensesEnabled":true,"favoritesEnabled":true}
+                """;
+        mvc.perform(put("/api/v1/notification-preferences").header(HttpHeaders.AUTHORIZATION, muted.bearer())
+                        .contentType(MediaType.APPLICATION_JSON).content(preferences.replace("}", ",\"searchAlertsEnabled\":false}")))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.searchAlertsEnabled").value(false));
+        mvc.perform(put("/api/v1/notification-preferences").header(HttpHeaders.AUTHORIZATION, muted.bearer())
+                        .contentType(MediaType.APPLICATION_JSON).content(preferences))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.searchAlertsEnabled").value(false));
+
+        UUID listing = createListing(owner, "OFFER", "Rabat", "1800");
+        assertNotificationCount(match, "SEARCH_ALERT_MATCH", 0);
+        setListingStatus(owner, listing, "ACTIVE").andExpect(status().isOk());
+        assertNotificationCount(match, "SEARCH_ALERT_MATCH", 2);
+        for (var skipped : List.of(owner, muted, paused, mismatch)) {
+            assertNotificationCount(skipped, "SEARCH_ALERT_MATCH", 0);
+        }
+        var jdbc = context.getBean(JdbcTemplate.class);
+        assertEquals(1, jdbc.queryForObject("""
+                SELECT COUNT(*) FROM search_alert_deliveries WHERE alert_id = ? AND listing_id = ?
+                """, Integer.class, exactId, listing));
+        mvc.perform(delete("/api/v1/notifications").header(HttpHeaders.AUTHORIZATION, match.bearer()))
+                .andExpect(status().isNoContent());
+        setListingStatus(owner, listing, "ACTIVE").andExpect(status().isOk());
+        setListingStatus(owner, listing, "PAUSED").andExpect(status().isOk());
+        assertNotificationCount(match, "SEARCH_ALERT_MATCH", 0);
+        setListingStatus(owner, listing, "ACTIVE").andExpect(status().isOk());
+        assertNotificationCount(match, "SEARCH_ALERT_MATCH", 0);
+    }
+
+    private static UUID createSearchAlert(TestIdentity member, String body) throws Exception {
+        return responseId(mvc.perform(post("/api/v1/search-alerts").header(HttpHeaders.AUTHORIZATION, member.bearer())
+                        .contentType(MediaType.APPLICATION_JSON).content(body))
+                .andExpect(status().isCreated()).andReturn().getResponse());
+    }
+
+    @Test
     void notificationInboxIsPrivateAndSupportsPaginationReadAndDeletion() throws Exception {
         TestIdentity sender = testIdentity();
         TestIdentity recipient = testIdentity();
