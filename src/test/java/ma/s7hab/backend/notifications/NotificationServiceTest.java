@@ -61,7 +61,7 @@ class NotificationServiceTest {
         when(user.getStatus()).thenReturn(User.Status.ACTIVE);
         when(users.findById(recipient)).thenReturn(Optional.of(user));
         var preference = new NotificationPreference(user);
-        preference.update(new NotificationPreferenceValues(false, false, false, false, false, false));
+        preference.update(new NotificationPreferenceValues(false, false, false, false, false, false, false));
         when(preferences.findById(recipient)).thenReturn(Optional.of(preference));
         for (NotificationType type : NotificationType.values()) {
             if (type != NotificationType.ACCOUNT_SECURITY) {

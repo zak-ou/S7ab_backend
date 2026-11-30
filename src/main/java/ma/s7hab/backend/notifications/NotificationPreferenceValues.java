@@ -9,7 +9,8 @@ record NotificationPreferenceValues(
         @NotNull Boolean verificationEnabled,
         @NotNull Boolean reviewsEnabled,
         @NotNull Boolean expensesEnabled,
-        @NotNull Boolean favoritesEnabled
+        @NotNull Boolean favoritesEnabled,
+        Boolean searchAlertsEnabled
 ) {
     @JsonAnySetter
     void rejectUnknownField(String field, Object ignored) {
@@ -24,6 +25,7 @@ record NotificationPreferenceValues(
             case NEW_REVIEW -> reviewsEnabled;
             case NEW_EXPENSE, EXPENSE_SETTLEMENT -> expensesEnabled;
             case LISTING_FAVORITED -> favoritesEnabled;
+            case SEARCH_ALERT_MATCH -> !Boolean.FALSE.equals(searchAlertsEnabled);
             case ACCOUNT_SECURITY -> true;
         };
     }

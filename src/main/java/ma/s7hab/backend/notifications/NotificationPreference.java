@@ -36,6 +36,9 @@ class NotificationPreference {
     @Column(nullable = false)
     private boolean favoritesEnabled = true;
 
+    @Column(nullable = false)
+    private boolean searchAlertsEnabled = true;
+
     protected NotificationPreference() { }
 
     NotificationPreference(User user) {
@@ -49,10 +52,13 @@ class NotificationPreference {
         reviewsEnabled = values.reviewsEnabled();
         expensesEnabled = values.expensesEnabled();
         favoritesEnabled = values.favoritesEnabled();
+        if (values.searchAlertsEnabled() != null) searchAlertsEnabled = values.searchAlertsEnabled();
     }
+
+    UUID userId() { return userId; }
 
     NotificationPreferenceValues view() {
         return new NotificationPreferenceValues(messagesEnabled, visitsEnabled, verificationEnabled,
-                reviewsEnabled, expensesEnabled, favoritesEnabled);
+                reviewsEnabled, expensesEnabled, favoritesEnabled, searchAlertsEnabled);
     }
 }

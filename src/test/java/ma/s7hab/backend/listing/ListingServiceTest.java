@@ -11,6 +11,7 @@ import ma.s7hab.backend.user.User;
 import ma.s7hab.backend.user.UserRepository;
 
 import org.junit.jupiter.api.Test;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.http.HttpStatus;
 import org.springframework.security.oauth2.jwt.Jwt;
 import org.springframework.web.multipart.MultipartFile;
@@ -33,7 +34,7 @@ class ListingServiceTest {
         var images = mock(ListingImageRepository.class);
         var storage = mock(ListingImageStorage.class);
         var decoder = mock(ListingImageDecoder.class);
-        var service = new ListingService(users, listings, images, storage, decoder, 10);
+        var service = new ListingService(users, listings, images, storage, decoder, 10, mock(ApplicationEventPublisher.class));
         UUID actor = UUID.randomUUID();
         UUID listingId = UUID.randomUUID();
         var user = mock(User.class);
@@ -58,7 +59,7 @@ class ListingServiceTest {
         var listings = mock(ListingRepository.class);
         var images = mock(ListingImageRepository.class);
         var service = new ListingService(users, listings, images, mock(ListingImageStorage.class),
-                mock(ListingImageDecoder.class), 10);
+                mock(ListingImageDecoder.class), 10, mock(ApplicationEventPublisher.class));
         var actor = UUID.randomUUID();
         var id = UUID.randomUUID();
         var user = mock(User.class);
@@ -93,7 +94,7 @@ class ListingServiceTest {
         var listings = mock(ListingRepository.class);
         var images = mock(ListingImageRepository.class);
         var storage = mock(ListingImageStorage.class);
-        var service = new ListingService(users, listings, images, storage, mock(ListingImageDecoder.class), 10);
+        var service = new ListingService(users, listings, images, storage, mock(ListingImageDecoder.class), 10, mock(ApplicationEventPublisher.class));
         var actor = UUID.randomUUID();
         var id = UUID.randomUUID();
         var user = mock(User.class);

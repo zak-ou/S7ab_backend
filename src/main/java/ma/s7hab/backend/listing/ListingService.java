@@ -13,6 +13,7 @@ import ma.s7hab.backend.user.UserRepository;
 import org.hibernate.exception.ConstraintViolationException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.core.io.Resource;
 import org.springframework.dao.DataIntegrityViolationException;
@@ -42,10 +43,11 @@ class ListingService {
     private final ListingImageStorage storage;
     private final ListingImageDecoder decoder;
     private final int maxImages;
+    private final ApplicationEventPublisher events;
 
     ListingService(UserRepository users, ListingRepository listings, ListingImageRepository images,
                    ListingImageStorage storage, ListingImageDecoder decoder,
-                   @Value("${app.listings.max-images}") int maxImages) {
+                   @Value("${app.listings.max-images}") int maxImages, ApplicationEventPublisher events) {
         this.users = users;
         this.listings = listings;
         this.images = images;
@@ -55,6 +57,7 @@ class ListingService {
             throw new IllegalArgumentException("Listing image count must be between 1 and 50.");
         }
         this.maxImages = maxImages;
+        this.events = events;
     }
 
     @Transactional
@@ -98,10 +101,12 @@ class ListingService {
     @Transactional
     public ListingDtos.ListingResponse changeStatus(Jwt principal, UUID id, Listing.Status next) {
         Listing listing = requireOwnedForUpdate(principal, id);
+        boolean wasActive = listing.getStatus() == Listing.Status.ACTIVE;
         if (!listing.changeStatus(next)) {
             throw new ResponseStatusException(HttpStatus.CONFLICT, "This listing status transition is not allowed.");
         }
         listings.flush();
+        if (!wasActive && next == Listing.Status.ACTIVE) events.publishEvent(new ListingPublishedEvent(id));
         return ListingMapper.response(listing, images.findByListing_IdOrderByDisplayOrderAsc(id));
     }
 

@@ -38,6 +38,7 @@ public final class ApiPaths {
     public static final String EXPENSES = V1 + "/expenses";
     public static final String EXPENSE = EXPENSES + "/{id}";
     public static final String NOTIFICATION_PREFERENCES = V1 + "/notification-preferences";
+    public static final String SEARCH_ALERTS = V1 + "/search-alerts";
     public static final String NOTIFICATIONS = V1 + "/notifications";
     public static final String HEALTH = V1 + "/health";
 
