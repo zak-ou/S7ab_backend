@@ -12,7 +12,6 @@ import ma.s7hab.backend.verification.VerificationRejectedEvent;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Component;
-import org.springframework.messaging.simp.SimpMessagingTemplate;
 import org.springframework.transaction.event.TransactionPhase;
 import org.springframework.transaction.event.TransactionalEventListener;
 
@@ -21,11 +20,11 @@ class NotificationListener {
     private static final Logger log = LoggerFactory.getLogger(NotificationListener.class);
     private final NotificationService service;
 
-    private final SimpMessagingTemplate messaging;
+    private final NotificationBroadcaster broadcaster;
 
-    NotificationListener(NotificationService service, SimpMessagingTemplate messaging) {
+    NotificationListener(NotificationService service, NotificationBroadcaster broadcaster) {
         this.service = service;
-        this.messaging = messaging;
+        this.broadcaster = broadcaster;
     }
 
     @TransactionalEventListener(phase = TransactionPhase.AFTER_COMMIT)
@@ -75,7 +74,7 @@ class NotificationListener {
     private void notify(UUID recipient, NotificationType type, String title, String message, String target) {
         try {
             var item = service.create(new NotificationRequested(recipient, type, title, message, target));
-            if (item != null) messaging.convertAndSendToUser(recipient.toString(), "/queue/notifications", item.id().toString());
+            if (item != null) broadcaster.send(recipient, item.id());
         } catch (RuntimeException failure) {
             log.error("Failed to record or deliver notification of type {}", type, failure);
         }
